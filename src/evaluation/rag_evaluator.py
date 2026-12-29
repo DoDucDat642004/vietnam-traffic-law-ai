@@ -148,7 +148,7 @@ def query_phrases(query: str) -> list[str]:
     phrases = [candidate for candidate in candidates if candidate in q]
     words = [w for w in re.findall(r"[a-z0-9]+", q) if len(w) >= 3]
     for size in [5, 4, 3]:
-        for idx in range(0, max(0, len(words) - size + 1)):
+        for idx in range(max(0, len(words) - size + 1)):
             phrase = " ".join(words[idx : idx + size])
             if phrase not in phrases:
                 phrases.append(phrase)

@@ -168,14 +168,14 @@ def contains_fuzzy(container: str, needle: str, *, min_ratio: float = 0.82) -> b
 
 
 def recall_at_k(retrieved_ids: list[str], expected_ids: list[str], k: int) -> float:
-    expected = set(x for x in expected_ids if x)
+    expected = {x for x in expected_ids if x}
     if not expected:
         return 1.0
     return 1.0 if expected & set(retrieved_ids[:k]) else 0.0
 
 
 def reciprocal_rank(retrieved_ids: list[str], expected_ids: list[str]) -> float:
-    expected = set(x for x in expected_ids if x)
+    expected = {x for x in expected_ids if x}
     if not expected:
         return 1.0
     for idx, item in enumerate(retrieved_ids, start=1):
@@ -195,16 +195,9 @@ def reference_matches(actual: dict[str, Any], expected: dict[str, Any]) -> bool:
         return False
     if not ref_part_matches(actual.get("point"), expected.get("point")):
         return False
-    if expected.get("section") and not ref_part_matches(
-        actual.get("section") or actual.get("appendix") or actual.get("article"),
-        expected.get("section"),
-    ):
-        # QCVN appendix references are often represented as article/appendix in
-        # extracted records. Keep section matching best-effort so ordinary
-        # article/clause refs remain strict.
-        if expected.get("article") or expected.get("clause") or expected.get("point"):
-            return False
-    return True
+    # QCVN appendix references are often represented as article/appendix in
+    # extracted records; enforce section mismatch only when article/clause/point is also specified.
+    return not (expected.get("section") and not ref_part_matches(actual.get("section") or actual.get("appendix") or actual.get("article"), expected.get("section")) and (expected.get("article") or expected.get("clause") or expected.get("point")))
 
 
 def normalize_ref_part(value: Any) -> str:

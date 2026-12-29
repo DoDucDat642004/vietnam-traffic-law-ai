@@ -9,9 +9,15 @@ pinned: false
 
 # Luật giao thông đường bộ (RAG + Gemini-3.1-flash-lite + Gemma-4-31b-it)
 
-Vietnamese Traffic Law AI is a personal RAG project for looking up Vietnamese road traffic law. It combines a Streamlit UI, FastAPI backend, Qdrant vector retrieval, OpenVINO-accelerated `bkai-foundation-models/vietnamese-bi-encoder` embeddings, graph expansion, table/sign evidence, and optional Gemini synthesis.
+Vietnamese Traffic Law AI (`Legal-QA-Traffic-Laws` / `vietnam-traffic-law-ai`) is a domain-specific RAG system for looking up Vietnamese road traffic law. It combines a Streamlit UI, FastAPI backend, Qdrant vector retrieval, OpenVINO-accelerated `bkai-foundation-models/vietnamese-bi-encoder` embeddings, graph expansion, table/sign evidence, and optional Gemini synthesis.
 
 The system is built for practical legal QA: vague questions, traffic-sign questions, penalty lookup, article-level detail, table/image evidence, multi-law reasoning, and out-of-scope detection.
+
+## Live Demo
+
+Try the deployed application on Hugging Face Spaces: **[LuatGiaoThongDuongBoAI](https://huggingface.co/spaces/doducdat642004/LuatGiaoThongDuongBoAI)**.
+
+Explore Vietnamese traffic-law questions, article references, and traffic-sign lookup directly in the browser without setting up the project locally.
 
 ## Main Capabilities
 
@@ -139,9 +145,11 @@ docker run --rm -p 7860:7860 --env-file .env traffic-law-ai
 
 The container starts FastAPI on port `8002` internally and Streamlit on port `7860`. Provide a reachable `QDRANT_URL` when running the Docker image.
 
-## Hugging Face Spaces
+## Hugging Face Spaces Deployment
 
-This repository can run on Hugging Face Spaces with `sdk: docker`.
+The project is deployed at [huggingface.co/spaces/doducdat642004/LuatGiaoThongDuongBoAI](https://huggingface.co/spaces/doducdat642004/LuatGiaoThongDuongBoAI) using the Docker SDK.
+
+To deploy your own instance:
 
 1. Create a new Space with SDK `Docker`.
 2. Push the repository, including Git LFS files.
@@ -198,6 +206,12 @@ The Qdrant store validates the collection vector size and embedding metadata on 
 - `POST /chat/verify`
 
 ## Validation
+
+Run the automated 82-test regression suite (covering `LegalContextAssembler`, RRF reranking, extractive decimal VND fine calculation, UTF-8 JSON caches, and FastAPI upload/CORS guards):
+
+```bash
+pytest tests -q
+```
 
 Syntax check:
 
