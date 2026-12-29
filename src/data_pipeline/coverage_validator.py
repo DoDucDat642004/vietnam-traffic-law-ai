@@ -6,11 +6,8 @@ logger = logging.getLogger("CoverageValidator")
 
 class CoverageValidator:
     def __init__(self):
-        # Precise patterns for hierarchy detection
         self.article_re = re.compile(r'^Điều\s+(\d+[a-z]*)', re.IGNORECASE | re.MULTILINE)
-        # Clauses are numbered 1., 2., 3. at start of line
         self.clause_re = re.compile(r'^\s*(\d+)\.\s+[A-ZÀ-Ỹ]', re.MULTILINE)
-        # Points are a), b), c) at start of line
         self.point_re = re.compile(r'^\s*([a-zđ])\)\s+[A-ZÀ-Ỹ]', re.MULTILINE)
 
     def _get_expected_structure(self, text: str) -> dict:
@@ -125,7 +122,6 @@ class CoverageValidator:
         expected = self._get_expected_structure(raw_text)
         extracted = self._get_extracted_structure(extracted_records)
         
-        # Calculate quality signals
         total_records = len(extracted_records)
         garbage_records = 0
         for rec in extracted_records:
@@ -138,7 +134,7 @@ class CoverageValidator:
         for level in ["articles", "clauses", "points"]:
             exp = expected[level]
             ext = extracted[level]
-            missing = sorted(list(exp - ext))
+            missing = sorted(exp - ext)
             covered = len(exp) - len(missing)
             score = covered / len(exp) if exp else 1.0
             results[level] = {

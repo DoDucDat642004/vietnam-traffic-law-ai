@@ -55,13 +55,12 @@ class FigureExtractor:
                     })
         
         assets = []
-        # Sort by vertical position
         captions.sort(key=lambda x: x["y"])
         
         for i, cap in enumerate(captions):
             # Target region is usually directly ABOVE the caption in QCVN appendix
             previous_y = captions[i - 1]["y"] if i > 0 else 0
-            y_top = max(previous_y + 8, cap["y"] - 220) # Heuristic for sign height
+            y_top = max(previous_y + 8, cap["y"] - 220)
             y_bot = cap["y"] - 5
             
             target_rect = fitz.Rect(page_rect.x0 + 40, y_top, page_rect.x1 - 40, y_bot)
@@ -121,7 +120,7 @@ class FigureExtractor:
             graphics_bboxes = self._get_graphical_regions(page)
             
             for block in blocks:
-                if block["type"] == 0: # text
+                if block["type"] == 0:
                     for line in block["lines"]:
                         raw_line_text = "".join(span["text"] for span in line["spans"]).strip()
                         line_text = TextNormalizer.normalize_vietnamese(raw_line_text)
@@ -149,7 +148,6 @@ class FigureExtractor:
                                 source_mode="generic_caption",
                             )
 
-        # Save metadata
         extracted_assets = self._postprocess_assets(extracted_assets)
         meta_path = os.path.join(self.asset_dir, f"{doc_base_name}_meta.json")
         with open(meta_path, "w", encoding="utf-8") as f:
@@ -159,7 +157,6 @@ class FigureExtractor:
         return extracted_assets
 
     def _save_asset(self, page, page_num, doc_base_name, doc_name, code, name, target_bbox, cap_bbox, assets_list, source_mode: str = "generic_caption"):
-        # Add padding to ensure full content is captured
         target_bbox.x0 = max(0, target_bbox.x0 - 5)
         target_bbox.y0 = max(0, target_bbox.y0 - 5)
         target_bbox.x1 = min(page.rect.width, target_bbox.x1 + 5)

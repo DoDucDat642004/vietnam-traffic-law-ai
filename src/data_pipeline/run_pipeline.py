@@ -1,3 +1,4 @@
+import contextlib
 import argparse
 import asyncio
 from contextlib import contextmanager
@@ -116,9 +117,9 @@ def file_lock(lock_path: Path, timeout_seconds: int):
             fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             os.write(fd, f"pid={os.getpid()} started={time.time()}\n".encode("utf-8"))
             break
-        except FileExistsError:
+        except FileExistsError as exc:
             if time.time() - start > timeout_seconds:
-                raise TimeoutError(f"Timed out waiting for lock: {lock_path}")
+                raise TimeoutError(f"Timed out waiting for lock: {lock_path}") from exc
             logger.info("Waiting for lock: %s", lock_path)
             time.sleep(10)
     try:
@@ -126,10 +127,8 @@ def file_lock(lock_path: Path, timeout_seconds: int):
     finally:
         if fd is not None:
             os.close(fd)
-        try:
+        with contextlib.suppress(FileNotFoundError):
             lock_path.unlink()
-        except FileNotFoundError:
-            pass
 
 
 def run_pdf_audits(target_docs: dict[str, str], raw_dir: Path, interim_dir: Path, chunks_dir: Path, report_dir: Path) -> list[dict]:

@@ -66,18 +66,6 @@ def check_penalty_integrity(records: list) -> list[dict]:
             issues.append({"id": rec.get("id"), "warning": "Tỉ lệ phạt tổ chức/cá nhân bất thường"})
     return issues
 
-def is_penalty_chunk(text: str) -> bool:
-    keywords = ["phạt", "xử phạt", "tiền", "tước", "trừ điểm", "đối với", "hành vi"]
-    return any(k in text.lower() for k in keywords)
-
-def validate_rule(rule, doc_name: str) -> bool:
-    ref = getattr(rule, "legal_reference", None)
-    if not ref: return False
-    if hasattr(rule, "violation_content") and rule.violation_content: return True
-    if hasattr(rule, "original_text") and rule.original_text: return True
-    if hasattr(rule, "meaning_and_usage") and rule.meaning_and_usage: return True
-    return False
-
 def save_to_standard_json(path: str, records: list):
     data = []
     if os.path.exists(path):
@@ -230,7 +218,6 @@ def write_processed_meta(out_path: str, doc_name: str, chunk_count: int) -> None
     }
     with open(_processed_meta_path(out_path), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
-
 
 def load_figure_assets(project_root: str, pdf_path: str) -> list[dict]:
     doc_base_name = os.path.basename(pdf_path).replace(".pdf", "")

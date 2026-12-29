@@ -1,4 +1,3 @@
-import hashlib
 import os
 import time
 import json
@@ -13,10 +12,9 @@ except ImportError:
 
 from google.genai import types
 from src.data_pipeline.schemas import optional_int_from_llm
-from src.rag.model_policy import generate_content_with_fallback, model_candidates
+from src.rag.model_policy import generate_content_with_fallback
 
 logger = logging.getLogger("BaseParser")
-
 
 INT_LIKE_FIELDS = {
     "page_start",
@@ -43,7 +41,6 @@ LIST_FIELDS = {
     "target_audience",
     "traffic_participant",
 }
-
 
 def sanitize_llm_json(obj):
     """Repair common LLM JSON shape issues before Pydantic validation."""
@@ -80,8 +77,6 @@ class BaseParser:
         
         vision_repaired_context = ""
         has_visuals = bool(chunk.get("tables") or chunk.get("figures") or chunk.get("is_sign_page"))
-        
-        models_to_try = model_candidates("EXTRACTION_PRIMARY_MODEL", "EXTRACTION_MODEL", task="extraction")
         
         if has_visuals:
             logger.info(f" - [VISION REPAIR] Processing visuals for {chunk.get('source_chunk_id')}...")
@@ -142,12 +137,11 @@ class BaseParser:
                 Return ONLY the JSON block.
             """
         for attempt in range(10): 
-            model_name = models_to_try[attempt % len(models_to_try)]
             try:
                 # 13s wait for free tier RPM limits
                 time.sleep(13)
                 
-                response, used_model = generate_content_with_fallback(
+                response, _used_model = generate_content_with_fallback(
                     self.client,
                     contents=[extraction_prompt],
                     config=types.GenerateContentConfig(
@@ -165,7 +159,6 @@ class BaseParser:
                     logger=logger,
                     label="Structured extraction",
                 )
-                model_name = used_model
                 
                 if not response.text:
                     raise ValueError("API returned empty text")
@@ -174,13 +167,11 @@ class BaseParser:
                 json_match = re.search(r'```json\s*(.*?)\s*```', text, re.DOTALL)
                 json_str = json_match.group(1) if json_match else text
                 
-                # Cleanup potential start/end markers
                 start = json_str.find('{')
                 end = json_str.rfind('}')
                 if start != -1 and end != -1:
                     json_str = json_str[start:end+1]
                 
-                # Robust LLM JSON repair before schema validation.
                 try:
                     data = json.loads(json_str)
                     sanitize_llm_json(data)
@@ -204,7 +195,7 @@ class BaseParser:
         merged = []
         for g in groups:
             if g: merged.extend(g)
-        return sorted(list(set(merged)), key=lambda x: x[0])
+        return sorted(set(merged), key=lambda x: x[0])
 
     def make_chunk(self, doc_name: str, source_file: str, chunk_kind: str, text: str, 
                    source_groups: list = None, body_source_lines: list = None, 

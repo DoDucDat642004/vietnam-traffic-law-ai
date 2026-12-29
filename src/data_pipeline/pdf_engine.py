@@ -1,10 +1,8 @@
 import os
 import json
 import logging
-import asyncio
 import fitz
 import pdfplumber
-import hashlib
 import re
 from src.data_pipeline.text_normalizer import TextNormalizer
 try:
@@ -202,10 +200,6 @@ class PDFEngine:
             payload["note"] = note
         return payload
 
-    def _has_merged_cells(self, table: dict) -> bool:
-        rows = table.get("rows", [])
-        return any(cell is None for row in rows for cell in row)
-
     def _crop_table_image(self, pdf_path: str, page_idx: int, bbox: list, out_path: str):
         """Crop và save ảnh bảng với 2× zoom để LLM đọc rõ."""
         doc = fitz.open(pdf_path)
@@ -308,9 +302,8 @@ class PDFEngine:
                     sx0, sy0, sx1, sy1 = span.get("bbox")
                     dist = min(abs(ty0 - sy1), abs(ty1 - sy0))
                     overlap = max(0, min(tx1, sx1) - max(tx0, sx0))
-                    if dist < 50 and (overlap > 0 or abs(tx0 - sx0) < 100):
-                        if dist < min_dist:
-                            min_dist, best_text = dist, text
+                    if dist < 50 and (overlap > 0 or abs(tx0 - sx0) < 100) and dist < min_dist:
+                        min_dist, best_text = dist, text
         return best_text
 
     def _clean_bytes(self, obj):
@@ -337,7 +330,6 @@ class PDFEngine:
             lines = p_data.get("raw", "").strip().split("\n")
             if not lines: continue
 
-            # Check first 5 and last 5 lines
             header_candidates = lines[:5]
             footer_candidates = lines[-5:]
 
@@ -347,11 +339,11 @@ class PDFEngine:
                     line_counts[clean_line] += 1
 
         threshold = len(pages_map) * 0.6
-        boilerplate = {l for l, c in line_counts.items() if c >= threshold and len(l) < 150}
+        boilerplate = {line for line, c in line_counts.items() if c >= threshold and len(line) < 150}
 
         for p_data in pages_map.values():
             lines = p_data.get("corrected", "").split("\n")
-            p_data["corrected"] = "\n".join([l for l in lines if l.strip() not in boilerplate])
+            p_data["corrected"] = "\n".join([line for line in lines if line.strip() not in boilerplate])
         return self._apply_text_filters(pages_map)
 
     async def convert_to_markdown_simple(self, pdf_path, doc_name: str = ""):
@@ -369,16 +361,25 @@ class PDFEngine:
         elif engine_override == "llamaparse":
             is_scan = True
             use_hybrid = False
-        parser = None if use_hybrid else self._get_llamaparse() if is_scan else None
-        engine_name = "hybrid" if use_hybrid else "llamaparse" if parser else "fitz"
+        parser = None
+        if not use_hybrid and is_scan:
+            parser = self._get_llamaparse()
+        if use_hybrid:
+            engine_name = "hybrid"
+        elif parser:
+            engine_name = "llamaparse"
+        else:
+            engine_name = "fitz"
         cache_path = pdf_path + f".{engine_name}.v4.json"
-        
+
         project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"))
         doc_base_name = os.path.basename(pdf_path).replace(".pdf", "")
         img_dir = os.path.join(project_root, "data/processed/images", doc_base_name)
         table_img_dir = os.path.join(project_root, "data/processed/table_imgs", doc_base_name)
         layout_dir = os.path.join(project_root, "data/interim", doc_base_name, "layouts")
-        os.makedirs(img_dir, exist_ok=True); os.makedirs(table_img_dir, exist_ok=True); os.makedirs(layout_dir, exist_ok=True)
+        for directory in (img_dir, table_img_dir, layout_dir):
+            os.makedirs(directory, exist_ok=True)
+
 
         if os.path.exists(cache_path):
             try:

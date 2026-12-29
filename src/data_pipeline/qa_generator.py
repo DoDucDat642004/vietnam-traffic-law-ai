@@ -23,7 +23,6 @@ ALLOWED_INTENTS = {"DEFINITION", "PENALTY", "SCENARIO", "PROCEDURE", "EXCEPTION"
 ALLOWED_DIFFICULTIES = {"EASY", "MEDIUM", "HARD"}
 QA_PIPELINE_VERSION = "qa_v4_strict_verbatim_quotes_no_default_fuzzy"
 
-
 def canonicalize_qa_pair(pair: dict, record: dict) -> dict:
     intent = str(pair.get("intent") or "").strip().upper()
     difficulty = str(pair.get("difficulty") or "").strip().upper()
@@ -54,14 +53,12 @@ def canonicalize_qa_pair(pair: dict, record: dict) -> dict:
     pair["is_adversarial"] = bool(pair.get("is_adversarial", False))
     return pair
 
-
 def record_priority(record: dict) -> int:
     if record.get("record_type") == "enriched_rule":
         return 3
     if record.get("record_type") == "source_legal_unit":
         return 1
     return 2
-
 
 def select_best_records_by_chunk(records: list[dict]) -> list[dict]:
     best = {}
@@ -74,10 +71,8 @@ def select_best_records_by_chunk(records: list[dict]) -> list[dict]:
             best[chunk_id] = record
     return list(best.values())
 
-
 def _qa_meta_path(output_json_path: str) -> str:
     return output_json_path + ".meta.json"
-
 
 def _write_qa_meta(output_json_path: str, input_json_path: str, qa_count: int, record_count: int) -> None:
     meta = {
@@ -88,7 +83,6 @@ def _write_qa_meta(output_json_path: str, input_json_path: str, qa_count: int, r
     }
     with open(_qa_meta_path(output_json_path), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
-
 
 def _ensure_qa_output_version(output_json_path: str) -> None:
     if not os.path.exists(output_json_path):
@@ -107,7 +101,6 @@ def _ensure_qa_output_version(output_json_path: str) -> None:
         output_json_path,
     )
 
-
 def _qa_checkpoint_paths(output_json_path: str) -> list[str]:
     paths = []
     if os.path.exists(output_json_path):
@@ -120,7 +113,6 @@ def _qa_checkpoint_paths(output_json_path: str) -> list[str]:
     paths.extend(p for p in backups if p not in paths)
     return paths
 
-
 def _load_qa_checkpoint(path: str) -> list[dict]:
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -129,7 +121,6 @@ def _load_qa_checkpoint(path: str) -> list[dict]:
     except Exception as exc:
         logger.warning("Could not load QA checkpoint %s: %s", path, exc)
         return []
-
 
 def _table_source_text(table: dict) -> str:
     parts = [table.get("caption") or "", table.get("text") or ""]
@@ -141,10 +132,8 @@ def _table_source_text(table: dict) -> str:
             parts.append(" | ".join(str(cell) for cell in row if cell is not None))
     return "\n".join(p for p in parts if p)
 
-
 def _figure_source_text(figure: dict) -> str:
     return " ".join(str(figure.get(k) or "") for k in ("code", "name", "caption")).strip()
-
 
 def _source_text(record: dict) -> str:
     parts = [
@@ -164,7 +153,6 @@ def _source_text(record: dict) -> str:
             parts.append(_figure_source_text(figure))
     return "\n".join(p for p in parts if p)
 
-
 def _short_exact_quote(source_text: str) -> str:
     lines = [
         re.sub(r"\s+", " ", line).strip()
@@ -181,7 +169,6 @@ def _short_exact_quote(source_text: str) -> str:
     ]
     return (legal_priority or candidates)[0]
 
-
 def _reference_from_record(record: dict) -> str:
     ref = record.get("legal_reference") or {}
     parts = []
@@ -195,7 +182,6 @@ def _reference_from_record(record: dict) -> str:
         parts.append(f"Chương {ref.get('chapter')}")
     parts.append(record.get("doc_name") or ref.get("document") or "văn bản pháp luật")
     return ", ".join(str(p) for p in parts if p)
-
 
 def deterministic_fallback_qa(record: dict) -> list[dict]:
     source = _source_text(record)
@@ -257,26 +243,24 @@ class ExpertQASet(BaseModel):
     thought_process: str = Field(description="Phân tích ngầm về hành vi, đối tượng và điều kiện trong đoạn text này.")
     qa_pairs: list[SingleQA]
 
-
 def canonical_quote_text(text: str) -> str:
     text = TextNormalizer.normalize_vietnamese(text or "").lower()
     text = re.sub(r'[“”]', '"', text)
     text = re.sub(r'\s+', ' ', text).strip()
     return text
 
-
 def word_canonical_quote_text(text: str) -> str:
     return re.sub(r'[^\w]+', ' ', canonical_quote_text(text)).strip()
-
 
 def validate_qa_pair(pair: dict, source_text: str, doc_name: str, *, log_failure: bool = False) -> bool:
     """Validate QA pairs while tolerating minor model formatting changes and OCR noise."""
     quote = pair.get("quote", "").strip()
     answer = pair.get("answer", "").strip()
-    citation = pair.get("citation", "").strip()
-    
-    if not quote or len(quote) < 8: return False
-    if not answer or len(answer) < 15: return False
+
+    if not quote or len(quote) < 8:
+        return False
+    if not answer or len(answer) < 15:
+        return False
     
     clean_quote = canonical_quote_text(quote)
     clean_source = canonical_quote_text(source_text)
@@ -376,7 +360,7 @@ async def generate_expert_qa(client: genai.Client, record: dict, semaphore: asyn
         
     def is_valid_point(v):
         v = str(v).strip().lower()
-        return len(v) == 1 and v.isalpha() # Point is usually a, b, c...
+        return len(v) == 1 and v.isalpha()
 
     if is_valid_point(point): ref_parts.append(f"Điểm {point}")
     if is_valid_clause(clause): ref_parts.append(f"Khoản {clause}")
@@ -496,18 +480,17 @@ Return ONLY a JSON object following this schema:
                 )
                 if res.text:
                     json_text = res.text.strip()
-                    # Robust JSON cleanup
                     if not json_text.startswith("{") and "thought_process" in json_text:
                         json_text = "{" + json_text
                     
                     try:
                         parsed_data = ExpertQASet.model_validate_json(json_text)
-                    except Exception:
+                    except Exception as exc:
                         match = re.search(r'\{.*\}', json_text, re.DOTALL)
                         if match:
                             parsed_data = ExpertQASet.model_validate_json(match.group(0))
                         else:
-                            raise ValueError(f"Model {model_name} returned invalid JSON: {json_text[:200]}")
+                            raise ValueError(f"Model {model_name} returned invalid JSON: {json_text[:200]}") from exc
                     
                     final_qa = []
                     rejected_quotes = 0

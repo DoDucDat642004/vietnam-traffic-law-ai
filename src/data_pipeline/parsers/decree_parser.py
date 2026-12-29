@@ -2,8 +2,7 @@ import re
 import json
 import os
 import logging
-from typing import List, Union
-from pydantic import BaseModel
+from typing import Union
 from src.data_pipeline.text_normalizer import TextNormalizer
 from .base_parser import BaseParser
 from ..schemas import Decree168List, Decree336List
@@ -20,7 +19,6 @@ class DecreeParser(BaseParser):
 
     def extract_structured_data(self, chunk: dict, doc_name: str) -> Union[Decree168List, Decree336List, None]:
         """Sử dụng LLM để trích xuất dữ liệu có cấu trúc từ text chunk của Nghị định."""
-        # Determine schema class for validation
         schema_class = Decree168List if "168" in doc_name else Decree336List
         
         system_prompt = f"""
@@ -83,11 +81,9 @@ JSON Structure:
             return None
 
     def parse(self, md_text: str, doc_name: str, doc_map: dict = None) -> list[dict]:
-        # Nếu có doc_map với layout info, sử dụng layout-aware parsing
         if doc_map and any(p.get("layout") or p.get("layout_path") for p in doc_map.values()):
             return self._parse_with_layout(doc_map, doc_name)
         
-        # Fallback to regex-based line parsing (existing logic)
         return self._parse_with_regex(md_text, doc_name, doc_map)
 
     def _parse_with_layout(self, doc_map: dict, doc_name: str) -> list[dict]:
@@ -97,7 +93,7 @@ JSON Structure:
             "chapter_num": "", "chapter_title": "", "article_num": "", "article_title": "",
             "clause_num": "", "point_key": "", "article_preamble": "", "clause_preamble": "",
             "buffer": [], "buffer_bboxes": [], "page_start": None, "page_end": None,
-            "pending_header": "" # For header stitching
+            "pending_header": ""
         }
 
         # Heading regexes must be anchored. Legal bodies often contain references such as
@@ -113,14 +109,12 @@ JSON Structure:
         project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../"))
 
         def flush():
-            # Join text and normalize
             text_raw = "\n".join(state["buffer"]).strip()
             if not text_raw: return
             
             text = TextNormalizer.normalize_vietnamese(text_raw)
             kind = "point" if state["point_key"] else "clause" if state["clause_num"] else "article"
             
-            # Context management
             if kind == "article": state["article_preamble"] = text
             elif kind == "clause": state["clause_preamble"] = text
 
@@ -182,7 +176,6 @@ JSON Structure:
             state["buffer"].clear()
             state["buffer_bboxes"].clear()
 
-        # Iterate through pages and blocks in natural order
         for p_idx_str, page_data in sorted(doc_map.items(), key=lambda x: int(x[0])):
             p_idx = int(p_idx_str)
             layout = page_data.get("layout")
@@ -210,7 +203,6 @@ JSON Structure:
                 for line in block.get("lines", []):
                     line_text = "".join(s.get("text", "") for s in line.get("spans", [])).strip()
                     if not line_text: continue
-                    # NOISE FILTER
                     if re.match(r'^\d{1,3}$', line_text): continue
                     bbox = line.get("bbox")
                     self._process_line(line_text, bbox, p_idx, state, flush, chapter_re, article_re, clause_re, point_re)
@@ -251,17 +243,14 @@ JSON Structure:
                     y0_min = min(b[1] for b in chunk["buffer_bboxes"])
                     y1_max = max(b[3] for b in chunk["buffer_bboxes"])
                     t_bbox = tbl.get("bbox")
-                    if t_bbox:
-                        if t_bbox[1] >= y0_min - 10 and t_bbox[1] <= y1_max + 150:
-                            tables.append(tbl)
+                    if t_bbox and y0_min - 10 <= t_bbox[1] <= y1_max + 150:
+                        tables.append(tbl)
         return tables
 
     def _is_legal_clause(self, line: str) -> bool:
         """Xác nhận dòng là khoản luật."""
         clean = line.strip()
-        if re.match(r'^\d+[\.\)]\s+', clean):
-            return True
-        return False
+        return bool(re.match(r'^\d+[\.\)]\s+', clean))
 
     def _process_line(self, line_text, bbox, p_idx, state, flush_func, chapter_re, article_re, clause_re, point_re):
         """Line-by-line state machine processing with anchored legal checks."""
@@ -288,9 +277,7 @@ JSON Structure:
             # "Điều 82", "Điều 95" etc. They are legal content, not top-level headings.
             if new_num > current_num + 5:
                 return False
-            if new_num + 2 < current_num:
-                return False
-            return True
+            return not new_num + 2 < current_num
 
         if chapter_re.match(match_text):
             flush_func()
@@ -310,7 +297,7 @@ JSON Structure:
             state.update({"point_key": m.group(1), "page_start": p_idx})
         
         # SAFEGUARD: Buffer too long
-        if len(state["buffer"]) > 150: # Increased slightly for stitched blocks
+        if len(state["buffer"]) > 150:
             flush_func()
             state["page_start"] = p_idx
 

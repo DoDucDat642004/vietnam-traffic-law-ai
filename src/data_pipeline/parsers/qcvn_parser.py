@@ -1,6 +1,4 @@
 import re
-import json
-import os
 import logging
 from typing import Optional
 from src.data_pipeline.text_normalizer import TextNormalizer
@@ -78,7 +76,6 @@ Return ONLY a JSON block. Use VIETNAMESE for all text values.
         lines = md_text.split('\n')
         chunks = []
         
-        # Regex cho các cấp độ mục của QCVN
         tech_re = re.compile(r'^(\d+(?:\.\d+){0,3})\.?\s+(.*)$')
         section_re = re.compile(r'^(PHẦN|CHƯƠNG)\s+\d+', re.IGNORECASE)
         appendix_re = re.compile(r'^Phụ lục\s+([A-Z])', re.IGNORECASE)
@@ -101,19 +98,16 @@ Return ONLY a JSON block. Use VIETNAMESE for all text values.
             if not content_raw: return
             
             content = TextNormalizer.normalize_vietnamese(content_raw)
-            if len(content.split()) < 3: return # Bỏ qua các dòng rác
+            if len(content.split()) < 3: return
 
             page_idx = str(state["page_start"]) if state["page_start"] is not None else "0"
             tables = []
             if doc_map and page_idx in doc_map:
-                # Tìm bảng phù hợp cho chunk kỹ thuật này
                 p_data = doc_map[page_idx]
                 tables = p_data.get("tables", [])
-                # Lọc bảng dựa trên text overlap đơn giản
                 tables = [t for t in tables if (t.get("text") or "").lower().split("|")[0].strip()[:20] in content.lower()]
 
             import hashlib
-            # Tạo ID định danh dựa trên mục kỹ thuật hoặc phụ lục
             ref_id = state["appendix_id"] or state["level3_num"] or state["level2_num"] or state["level1_num"] or "intro"
             short_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()[:6]
             source_chunk_id = f"TECH_{doc_name}_{ref_id}_{short_hash}".lower().replace(" ", "_").replace(".", "_")
@@ -149,7 +143,6 @@ Return ONLY a JSON block. Use VIETNAMESE for all text values.
             line_s = line.strip()
             if not line_s: continue
             
-            # Theo dõi trang
             pm = page_marker_re.match(line_s)
             if pm:
                 p_num = int(pm.group(1))
@@ -157,7 +150,6 @@ Return ONLY a JSON block. Use VIETNAMESE for all text values.
                 state["page_end"] = p_num
                 continue
 
-            # Nhận diện Phụ lục
             ap = appendix_re.match(line_s)
             if ap:
                 flush()
@@ -169,7 +161,6 @@ Return ONLY a JSON block. Use VIETNAMESE for all text values.
                 state["page_start"] = state["page_end"]
                 continue
 
-            # Nhận diện Phần/Chương
             se = section_re.match(line_s)
             if se:
                 flush()
@@ -181,7 +172,6 @@ Return ONLY a JSON block. Use VIETNAMESE for all text values.
                 state["page_start"] = state["page_end"]
                 continue
 
-            # Nhận diện Mục kỹ thuật (1.1, 1.2.1...)
             m = tech_re.match(line_s)
             if m:
                 num_parts = m.group(1).strip('.').split('.')

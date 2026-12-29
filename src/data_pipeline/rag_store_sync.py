@@ -204,8 +204,7 @@ class PostgresLegalRepository:
                 conn.commit()
                 logger.info("PostgreSQL expanded RAG records synced: %s", synced_rag_records)
 
-                synced_signs = 0
-                for entry in catalog.entries.values():
+                for synced_signs, entry in enumerate(catalog.entries.values(), start=1):
                     cur.execute(
                         """
                         INSERT INTO sign_catalog
@@ -237,7 +236,6 @@ class PostgresLegalRepository:
                             _json(entry.to_record()),
                         ),
                     )
-                    synced_signs += 1
                     if synced_signs % batch_size == 0:
                         conn.commit()
                         logger.info("PostgreSQL sign catalog sync progress: %s/%s", synced_signs, len(catalog.entries))

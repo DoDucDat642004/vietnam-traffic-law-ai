@@ -1,6 +1,5 @@
 import argparse
 import json
-import os
 import re
 from collections import Counter
 from pathlib import Path
@@ -8,20 +7,16 @@ from pathlib import Path
 from src.data_pipeline.coverage_validator import CoverageValidator
 from src.data_pipeline.reference_sanitizer import has_garbage_marker
 
-
 GARBAGE_TERMS = ("không xác định", "n/a", "none", "unknown", "null", "khh", "không biết")
 SIGN_CODE_RE = re.compile(r"\b(?:DP|IE|P|W|R|I|S|E)\s*\.?\s*\d{2,3}[a-zđ]?\b", re.IGNORECASE)
-
 
 def _load_json(path: Path):
     with path.open("r", encoding="utf-8") as f:
         return json.load(f)
 
-
 def _load_jsonl(path: Path) -> list[dict]:
     with path.open("r", encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
-
 
 def _bad(value) -> bool:
     if value is None:
@@ -29,17 +24,14 @@ def _bad(value) -> bool:
     text = str(value).strip().lower()
     return not text or any(term in text for term in GARBAGE_TERMS)
 
-
 def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip()).lower()
-
 
 def _doc_base_from_processed(path: Path) -> str:
     name = path.name
     if name.endswith(".pdf.extracted.json"):
         return name[: -len(".pdf.extracted.json")]
     return name.replace(".extracted.json", "")
-
 
 def audit_file(processed_path: Path, chunks_dir: Path) -> dict:
     base = _doc_base_from_processed(processed_path)
@@ -120,7 +112,6 @@ def audit_file(processed_path: Path, chunks_dir: Path) -> dict:
         "sign_code_asset_gap_examples": sorted(sign_codes_in_text - sign_codes_with_linked_asset)[:20],
     }
 
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Audit legal extraction coverage and traceability.")
     parser.add_argument("--processed-dir", default="data/processed")
@@ -162,7 +153,6 @@ def main() -> None:
             print(f"  bad_ref_examples={report['bad_reference_examples']}")
         if report["original_not_in_source_examples"]:
             print(f"  original_not_in_source_examples={report['original_not_in_source_examples']}")
-
 
 if __name__ == "__main__":
     main()

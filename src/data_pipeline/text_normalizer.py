@@ -151,9 +151,7 @@ class TextNormalizer:
             return True
         if cls.FOOTER_OR_WATERMARK_RE.search(clean):
             return True
-        if re.match(r'^(?:ngày|ngay)\s*:\s*\d{6,}[\s.]*$', lower):
-            return True
-        return False
+        return bool(re.match(r'^(?:ngày|ngay)\s*:\s*\d{6,}[\s.]*$', lower))
 
     @classmethod
     def strip_extraction_noise(cls, text: str) -> str:
