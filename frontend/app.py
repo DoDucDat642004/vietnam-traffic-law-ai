@@ -20,6 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from asset_utils import image_source
+from ui_content import PROCESSING_STEPS, QUESTION_BANK, SUGGESTED_QUESTION_COUNT
 from src.rag.source_catalog import source_catalog_payload, source_info_for_document
 
 
@@ -42,256 +43,11 @@ CHAT_REQUEST_TIMEOUT_SECONDS = int(os.getenv("CHAT_REQUEST_TIMEOUT_SECONDS", "42
 st.set_page_config(page_title="Luật Giao Thông AI", layout="wide", page_icon="§")
 
 
-st.markdown(
-    """
-    <style>
-    :root {
-        --bg: #f5f7f9;
-        --panel: #ffffff;
-        --border: #d8dee6;
-        --text: #172033;
-        --muted: #667085;
-        --accent: #0f766e;
-        --accent-dark: #115e59;
-        --accent-soft: #e5f3ef;
-        --warn-soft: #fff8e8;
-    }
-    .stApp {
-        background: var(--bg);
-    }
-    [data-testid="stSidebar"] {
-        background: #ffffff;
-        border-right: 1px solid var(--border);
-    }
-    .app-header {
-        padding: 10px 0 14px 0;
-        border-bottom: 1px solid var(--border);
-        margin-bottom: 18px;
-    }
-    .app-title {
-        font-size: 26px;
-        line-height: 1.2;
-        font-weight: 750;
-        color: var(--text);
-        margin: 0;
-    }
-    .app-subtitle {
-        font-size: 14px;
-        color: var(--muted);
-        margin-top: 6px;
-        max-width: 820px;
-    }
-    .welcome-panel {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 16px;
-        margin: 8px 0 14px 0;
-    }
-    .welcome-title {
-        color: var(--text);
-        font-size: 17px;
-        font-weight: 700;
-        margin-bottom: 6px;
-    }
-    .welcome-note {
-        color: var(--muted);
-        font-size: 14px;
-        line-height: 1.5;
-    }
-    .info-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-        gap: 10px;
-        margin: 8px 0 14px 0;
-    }
-    .metric-card {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 11px 12px;
-    }
-    .metric-label {
-        color: var(--muted);
-        font-size: 12px;
-        margin-bottom: 3px;
-    }
-    .metric-value {
-        color: var(--text);
-        font-size: 15px;
-        font-weight: 650;
-    }
-    .stepper {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 12px;
-        margin: 8px 0 14px 0;
-    }
-    .step-row {
-        display: flex;
-        align-items: flex-start;
-        gap: 10px;
-        padding: 7px 0;
-        border-bottom: 1px solid #eef1f5;
-    }
-    .step-row:last-child {
-        border-bottom: none;
-    }
-    .step-dot {
-        width: 22px;
-        height: 22px;
-        border-radius: 50%;
-        border: 1px solid var(--border);
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        font-size: 12px;
-        font-weight: 700;
-        flex: 0 0 auto;
-        margin-top: 1px;
-    }
-    .step-done .step-dot {
-        background: var(--accent);
-        border-color: var(--accent);
-        color: #fff;
-    }
-    .step-active .step-dot {
-        background: var(--accent-soft);
-        border-color: var(--accent);
-        color: var(--accent);
-    }
-    .step-wait .step-dot {
-        background: #f5f6f8;
-        color: var(--muted);
-    }
-    .step-title {
-        font-size: 14px;
-        font-weight: 650;
-        color: var(--text);
-    }
-    .step-note {
-        font-size: 12px;
-        color: var(--muted);
-        margin-top: 2px;
-    }
-    .source-card {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 10px 12px;
-        margin: 6px 0;
-    }
-    .source-title {
-        color: var(--text);
-        font-weight: 650;
-        font-size: 14px;
-        margin-bottom: 4px;
-    }
-    .source-meta {
-        color: var(--muted);
-        font-size: 12px;
-    }
-    .small-note {
-        color: var(--muted);
-        font-size: 13px;
-        line-height: 1.45;
-    }
-    .gap-list {
-        background: var(--warn-soft);
-        border: 1px solid #f2d49b;
-        border-radius: 8px;
-        padding: 10px 12px;
-        margin: 8px 0 14px 0;
-    }
-    .action-band {
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: 8px;
-        padding: 12px;
-        margin: 10px 0;
-    }
-    .status-pill {
-        display: inline-block;
-        padding: 2px 7px;
-        border-radius: 999px;
-        border: 1px solid var(--border);
-        background: #f5f6f8;
-        color: var(--muted);
-        font-size: 11px;
-        font-weight: 650;
-        margin-right: 5px;
-    }
-    .status-supported {
-        background: var(--accent-soft);
-        border-color: #8ac8bd;
-        color: var(--accent);
-    }
-    .status-weak {
-        background: var(--warn-soft);
-        border-color: #f2d49b;
-        color: #8a5a00;
-    }
-    .status-review {
-        background: #fff1f2;
-        border-color: #fecdd3;
-        color: #be123c;
-    }
-    .trace-list {
-        border-left: 2px solid var(--border);
-        padding-left: 10px;
-        margin: 8px 0 12px 4px;
-    }
-    div[data-testid="stChatMessage"] {
-        border-radius: 8px;
-    }
-    .stButton > button {
-        border-radius: 8px;
-        border: 1px solid var(--border);
-        min-height: 38px;
-    }
-    .stTextInput > div > div > input,
-    .stTextArea textarea {
-        border-radius: 8px;
-    }
-    .stChatInput textarea {
-        min-height: 48px;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+st.markdown("<style>" + Path(__file__).with_name("styles.css").read_text(encoding="utf-8") + "</style>", unsafe_allow_html=True)
 
 
-PROCESSING_STEPS = [
-    ("Tiếp nhận câu hỏi", "Đọc nội dung và xác định nhóm vấn đề pháp luật giao thông."),
-    ("Tìm căn cứ", "Tra cứu văn bản, biển báo, bảng biểu và nguồn liên quan."),
-    ("Đối chiếu", "Chọn căn cứ phù hợp và loại bỏ nguồn yếu."),
-    ("Trả lời", "Tóm tắt kết luận kèm căn cứ để bạn kiểm tra lại."),
-]
 
 
-QUESTION_BANK = [
-    "Xe máy vượt đèn đỏ bị phạt bao nhiêu và có bị trừ điểm GPLX không?",
-    "Biển P.102 có ý nghĩa gì, đi vào đường có biển này bị phạt ra sao?",
-    "Người điều khiển xe máy có nồng độ cồn cao thì mức phạt, trừ điểm và tước GPLX thế nào?",
-    "Top 10 hành vi hay vi phạm nhất là gì?",
-    "Các hành vi vi phạm có mức quy định xử phạt cao nhất là gì?",
-    "Hành vi nào bị trừ điểm giấy phép lái xe cao nhất?",
-    "Vượt đèn đỏ nhưng không có công an đứng chốt thì tôi có thoát phạt không?",
-    "Xe tôi đỗ giữa đường cản trở giao thông có ổn không hay chỉ bị nhắc nhở?",
-    "Tôi có bằng A1 chạy xe hơi thì có được không?",
-    "Chủ xe giao ô tô cho người chỉ có bằng A1 lái thì chủ xe có bị phạt không?",
-    "Tôi mượn xe người khác rồi vi phạm bị tạm giữ xe thì trách nhiệm thuộc về ai?",
-    "Cơ sở giáo dục tự tổ chức xe đưa đón học sinh thì phải theo quy định nào?",
-    "Ứng dụng gọi xe bắt tài xế bấm nhiều thao tác nhận chuyến khi xe đang chạy có vi phạm không?",
-    "Hàng hóa ký gửi theo xe khách là gì, hàng hôi thối có được nhận không?",
-    "Dữ liệu DAT trong đào tạo lái xe là dữ liệu gì?",
-    "IDP trong Thông tư 35 là giấy phép gì?",
-    "Theo QCVN 41, gặp đèn đỏ hoặc đèn vàng thì phải dừng ở đâu nếu có vạch dừng?",
-    "Biển cố định cho phép rẽ phải nhưng biển tạm thời ở công trường lại cấm rẽ phải thì theo biển nào?",
-]
-SUGGESTED_QUESTION_COUNT = 6
 
 
 def ensure_state() -> None:
@@ -903,7 +659,7 @@ def render_query_inspector() -> None:
     )
 
     sample_options = [""] + list(st.session_state.get("suggested_questions") or QUESTION_BANK[:SUGGESTED_QUESTION_COUNT])
-    selected_sample = st.selectbox("Câu hỏi mẫu", sample_options, format_func=lambda x: "Chọn câu hỏi mẫu..." if not x else x)
+    selected_sample = st.selectbox("Câu hỏi mẫu", sample_options, format_func=lambda x: x if x else "Chọn câu hỏi mẫu...")
     if selected_sample:
         st.session_state.inspector_query = selected_sample
 
@@ -1021,13 +777,13 @@ def render_source_explorer() -> None:
     with st.container(border=True):
         col_q, col_doc = st.columns([1.2, 1])
         query = col_q.text_input("Từ khóa nguồn", key="source_query", placeholder="Ví dụ: P.127, vượt quá tốc độ, nồng độ cồn...")
-        document = col_doc.selectbox("Văn bản", documents, format_func=lambda x: "Tất cả văn bản" if not x else x)
+        document = col_doc.selectbox("Văn bản", documents, format_func=lambda x: x if x else "Tất cả văn bản")
 
         col_a, col_b, col_c, col_d = st.columns(4)
         article = col_a.text_input("Điều/Phụ lục", key="source_article", placeholder="6, 7, Phụ lục B")
         clause = col_b.text_input("Khoản", key="source_clause", placeholder="5")
         point = col_c.text_input("Điểm", key="source_point", placeholder="a")
-        modality = col_d.selectbox("Loại nguồn", modalities, format_func=lambda x: "Tất cả loại" if not x else x)
+        modality = col_d.selectbox("Loại nguồn", modalities, format_func=lambda x: x if x else "Tất cả loại")
 
         flag_cols = st.columns(5)
         has_penalty = flag_cols[0].checkbox("Có chế tài")
@@ -1289,7 +1045,6 @@ def run_chat_request(question: str, uploaded_file: Any | None) -> None:
 
     with st.chat_message("assistant"):
         step_box = st.empty()
-        analysis_box = st.container()
         result_box = st.container()
 
         query_analysis = None
