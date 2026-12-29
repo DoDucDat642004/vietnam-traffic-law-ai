@@ -128,14 +128,21 @@ RAG_CONDENSE_MODEL=gemini-3.1-flash-lite,gemini-2.5-flash-lite
 RAG_SIGN_PROBE_MODEL=gemini-3.1-flash-lite,gemini-2.5-flash-lite
 ```
 
-Run the API and frontend:
+Start the API in the terminal where you activated the virtual environment. Leave it running.
 
 ```bash
-python -m uvicorn api.main:app --host 0.0.0.0 --port 8002 --reload
-TRAFFIC_LAW_API_URL=http://localhost:8002 streamlit run frontend/app.py --server.port 7860
+python -m uvicorn api.main:app --host 127.0.0.1 --port 8002 --reload
 ```
 
-Open `http://localhost:7860`.
+In a second terminal, open the same repository root and activate the environment again. Wait for the health check to succeed before starting Streamlit.
+
+```bash
+source .venv/bin/activate
+curl -fsS http://127.0.0.1:8002/health
+TRAFFIC_LAW_API_URL=http://127.0.0.1:8002 streamlit run frontend/app.py --server.port 7860
+```
+
+Open [the local app](http://localhost:7860). To try a lookup, ask **“Biển báo P.102 có ý nghĩa gì?”** and compare the answer with the sign reference. The [hosted demo](https://huggingface.co/spaces/doducdat642004/LuatGiaoThongDuongBoAI) may take time to start after inactivity.
 
 For an Intel Core i9 / 16 GB RAM machine, keep `RAG_PROFILE=balanced`, OpenVINO embeddings, `RAG_ENABLE_RERANKER=false`, and `RAG_ENABLE_RERANKER_FOR_HARD=true` for interactive use. Easy questions stay fast with lexical/graph ranking; hard questions lazy-load the OpenVINO reranker and rerank a small candidate pool.
 
