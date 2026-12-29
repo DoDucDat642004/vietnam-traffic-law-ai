@@ -7,7 +7,9 @@ sdk: docker
 pinned: false
 ---
 
-# Luật giao thông đường bộ (RAG + Gemini-3.1-flash-lite + Gemma-4-31b-it)
+# Vietnamese Traffic Law Graph-RAG (`vietnam-traffic-law-ai`)
+
+[![CI](https://github.com/DoDucDat642004/vietnam-traffic-law-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/DoDucDat642004/vietnam-traffic-law-ai/actions/workflows/ci.yml) [![Hugging Face Space](https://img.shields.io/badge/Hugging%20Face%20Space-LuatGiaoThongDuongBoAI-blue)](https://huggingface.co/spaces/doducdat642004/LuatGiaoThongDuongBoAI)
 
 Vietnamese Traffic Law AI (`Legal-QA-Traffic-Laws` / `vietnam-traffic-law-ai`) is a domain-specific RAG system for looking up Vietnamese road traffic law. It combines a Streamlit UI, FastAPI backend, Qdrant vector retrieval, OpenVINO-accelerated `bkai-foundation-models/vietnamese-bi-encoder` embeddings, graph expansion, table/sign evidence, and optional Gemini synthesis.
 
@@ -71,7 +73,8 @@ LegalGraphRAG
 ## Local Setup
 
 ```bash
-cd Legal-QA-Traffic-Laws
+git clone https://github.com/DoDucDat642004/vietnam-traffic-law-ai.git
+cd vietnam-traffic-law-ai
 git lfs pull
 
 python -m venv .venv
