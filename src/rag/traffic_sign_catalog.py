@@ -8,10 +8,8 @@ from typing import Any, Dict, List, Optional
 from src.rag.legal_utils import SIGN_CODE_RE, ascii_lower, format_reference, normalize_sign_code, sign_group_from_code, source_text
 from src.rag.model_policy import generate_content_with_fallback
 
-# --- Logging Configuration ---
 logger = logging.getLogger("TrafficSignCatalog")
 
-# --- Constants & Patterns ---
 SIGN_NAME_RE = re.compile(
     r"Biển\s+số\s+"
     r"(?P<code>(?:DP|IE|P|W|R|I|S|E)\s*\.?\s*\d{2,3}[a-zđ]?)"
@@ -22,7 +20,6 @@ SIGN_NAME_RE = re.compile(
 )
 NORMALIZED_SIGN_CODE_RE = re.compile(r"^(?:DP|IE|[PWRISE])\d{2,3}[A-ZĐ]?$", re.IGNORECASE)
 
-# High-frequency visual feature hints for deterministic mapping
 COMMON_SIGN_HINTS: Dict[str, Dict[str, str]] = {
     "P101": {
         "name": "Đường cấm",
@@ -56,7 +53,6 @@ COMMON_SIGN_HINTS: Dict[str, Dict[str, str]] = {
     "W225": {"name": "Trẻ em", "visual_features": "Biển cảnh báo hình tam giác, viền đỏ, nền vàng, có hình trẻ em."},
     "W227": {"name": "Công trường", "visual_features": "Biển cảnh báo hình tam giác, viền đỏ, nền vàng, có hình người đang thi công."},
 }
-
 
 @dataclass
 class TrafficSignEntry:
@@ -110,11 +106,11 @@ class TrafficSignEntry:
                 "sign_codes": [self.normalized_code],
                 "image_paths": [x for x in [self.crop_image_path or self.image_path] if x],
             },
+            "base_retrieval_score": max(float(record.get("base_retrieval_score") or 0), 4.0),
             "retrieval_score": max(float(record.get("retrieval_score") or 0), 4.0),
             "retrieval_reasons": sorted(set(record.get("retrieval_reasons", []) + ["traffic_sign_catalog"])),
         })
         return record
-
 
 class TrafficSignCatalog:
     """In-memory knowledge base for traffic signs, indexing images and metadata."""
@@ -133,8 +129,9 @@ class TrafficSignCatalog:
         return self.entries.get(normalized)
 
     def ai_semantic_probe(self, query: str, client: Any) -> List[str]:
-        """Leverages LLM to translate natural language descriptions into formal sign codes."""
-        if not client: return []
+        """Translate natural-language sign descriptions into candidate QCVN 41 sign codes."""
+        if not client:
+            return []
             
         prompt = (
             "Bạn là chuyên gia về Hệ thống báo hiệu đường bộ Việt Nam (QCVN 41:2024).\n"
@@ -231,11 +228,28 @@ class TrafficSignCatalog:
         for code in codes:
             if entry := self.lookup(code):
                 out.append(entry.to_record())
-                for r in entry.supporting_records[:per_code]:
+                ordered_support = sorted(
+                    entry.supporting_records,
+                    key=lambda rec: (
+                        self._record_definition_specificity(rec, entry.code),
+                        1 if rec.get("rag_modality") == "text" else 0,
+                    ),
+                    reverse=True,
+                )
+                seen_support_ids = set()
+                kept = 0
+                for r in ordered_support:
+                    cid = r.get("source_chunk_id") or r.get("id") or id(r)
+                    if cid in seen_support_ids:
+                        continue
+                    seen_support_ids.add(cid)
                     item = dict(r)
                     item["retrieval_score"] = max(float(item.get("retrieval_score") or 0), 2.5)
                     item["retrieval_reasons"] = sorted(set(item.get("retrieval_reasons", []) + ["traffic_sign_support"]))
                     out.append(item)
+                    kept += 1
+                    if kept >= per_code:
+                        break
         return out
 
     def _build(self) -> None:
@@ -244,7 +258,8 @@ class TrafficSignCatalog:
         for record in self.records:
             figures = record.get("figures") or ([record.get("figure")] if record.get("figure") else [])
             for fig in figures:
-                if not (fig and fig.get("code")): continue
+                if not (fig and fig.get("code")):
+                    continue
                 code = fig.get("code")
                 norm = normalize_sign_code(code)
                 if not NORMALIZED_SIGN_CODE_RE.fullmatch(norm):
@@ -285,6 +300,23 @@ class TrafficSignCatalog:
                     names.setdefault(code, name)
         return names
 
+    @staticmethod
+    def _record_definition_specificity(record: Dict[str, Any], code: str) -> float:
+        text = source_text(record) or ""
+        score = 0.0
+        if code:
+            code_re = re.escape(code.strip()).replace(r"\.", r"\s*\.?\s*")
+            if re.search(rf"#\s*[A-Z]\.\d+[^\n]*{code_re}\b", text, flags=re.IGNORECASE):
+                score += 2.0
+            elif re.search(rf"Biển\s+số\s+{code_re}\s*[\"“(]", text, flags=re.IGNORECASE):
+                score += 1.4
+        ref_norm = ascii_lower(str(record.get("legal_reference") or ""))
+        if "phu luc" in ref_norm or re.search(r"\b[b-g]\.\d+\b", ref_norm):
+            score += 0.8
+        if text.count("- Biển số ") >= 8:
+            score -= 1.5
+        return score
+
     def _entry_quality(self, entry: TrafficSignEntry) -> float:
         score = 0.0
         if entry.name:
@@ -297,6 +329,7 @@ class TrafficSignCatalog:
             score += 1.0
         if "qcvn" in ascii_lower(entry.source_record.get("doc_name") or ""):
             score += 0.5
+        score += self._record_definition_specificity(entry.source_record, entry.code)
         return score
 
     def _best_name(self, raw_name: str, common_name: str) -> str:
@@ -323,11 +356,11 @@ class TrafficSignCatalog:
         return raw or common_visual
 
     def _important_phrases(self, text: str) -> List[str]:
-        stop = {"bien", "bao", "cam", "cho", "phep", "hinh", "tron", "vien", "nen", "mau", "duong", "canh", "bao"}
+        stop = {"bien", "bao", "cam", "cho", "phep", "hinh", "tron", "vien", "nen", "mau", "duong", "canh"}
         tokens = [token for token in re.findall(r"\w+", text) if len(token) >= 3 and token not in stop]
         phrases: List[str] = []
         for n in (3, 2):
-            for idx in range(0, max(0, len(tokens) - n + 1)):
+            for idx in range(max(0, len(tokens) - n + 1)):
                 phrase = " ".join(tokens[idx: idx + n])
                 if 5 <= len(phrase) <= 60:
                     phrases.append(phrase)
@@ -335,16 +368,22 @@ class TrafficSignCatalog:
         return list(dict.fromkeys(phrases))[:24]
 
     def _load_sign_assets(self) -> Dict[str, Dict[str, Any]]:
-        """Loads pre-cropped image metadata."""
-        assets = {}
+        """Load pre-cropped sign asset metadata when present on disk."""
+        assets: Dict[str, Dict[str, Any]] = {}
         for path in Path("data/processed/sign_assets").glob("*_meta.json"):
             try:
-                with path.open("r") as f:
+                with path.open("r", encoding="utf-8") as f:
                     data = json.load(f)
-                    for a in data:
-                        if c := a.get("code"):
-                            normalized = normalize_sign_code(c)
-                            if NORMALIZED_SIGN_CODE_RE.fullmatch(normalized):
-                                assets[normalized] = a
-            except Exception: continue
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(data, list):
+                continue
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                raw_code = item.get("code")
+                if raw_code:
+                    normalized = normalize_sign_code(raw_code)
+                    if NORMALIZED_SIGN_CODE_RE.fullmatch(normalized):
+                        assets[normalized] = item
         return assets

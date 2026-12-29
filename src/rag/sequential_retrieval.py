@@ -1,10 +1,10 @@
 import logging
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
 from src.rag.adaptive_query import AdaptiveQueryProfile
+from src.rag.legal_ranking import VEHICLE_ARTICLES
 from src.rag.legal_utils import (
     ascii_lower,
     merge_record_assets,
@@ -12,11 +12,19 @@ from src.rag.legal_utils import (
     record_image_paths,
     source_text,
 )
+from src.rag.query_classifiers import (
+    has_penalty_intent_terms,
+    is_non_driver_penalty_query,
+    looks_like_speed_query,
+    vehicle_article_hint,
+    vehicle_groups_for_query,
+    vehicle_label,
+    vehicle_scope,
+)
 from src.rag.query_planner import QueryPlan
+from src.rag.rag_environment import _env_int
 
-# --- Logging Configuration ---
 logger = logging.getLogger("sequential_retrieval")
-
 
 @dataclass
 class SequentialEvidenceSlot:
@@ -28,7 +36,6 @@ class SequentialEvidenceSlot:
     must_answer: bool = True
     reason: str = ""
 
-
 @dataclass
 class SequentialRetrievalResult:
     """Holds the results and metadata for a specific evidence slot."""
@@ -37,7 +44,6 @@ class SequentialRetrievalResult:
     images: List[str] = field(default_factory=list)
     status: str = "pending"
     error: Optional[str] = None
-
 
 class SequentialRetrievalOrchestrator:
     """
@@ -61,8 +67,8 @@ class SequentialRetrievalOrchestrator:
         budget = profile.retrieval_budget or {}
         slot_top_k = int(budget.get("evidence_slot_top_k") or top_k_per_slot)
         max_contexts = int(budget.get("max_contexts") or budget.get("top_k") or 24)
-        max_rounds = self._env_int("RAG_RETRIEVAL_MAX_ROUNDS", 3, minimum=1, maximum=6)
-        max_slots = self._env_int("RAG_RETRIEVAL_MAX_SLOTS", 18, minimum=len(slots), maximum=48)
+        max_rounds = self._env_int("RAG_RETRIEVAL_MAX_ROUNDS", 2, minimum=1, maximum=6)
+        max_slots = self._env_int("RAG_RETRIEVAL_MAX_SLOTS", 8, minimum=len(slots), maximum=48)
         answer_repair_rounds = self._env_int("RAG_ANSWER_REPAIR_ROUNDS", 1, minimum=0, maximum=3)
         results: List[SequentialRetrievalResult] = []
         accumulated_records: List[Dict[str, Any]] = []
@@ -131,14 +137,9 @@ class SequentialRetrievalOrchestrator:
                     error=str(exc),
                 ))
 
-        slot_order = {slot.id: idx for idx, slot in enumerate(slots)}
-        accumulated_records.sort(
-            key=lambda r: (
-                slot_order.get(str(r.get("retrieval_slot_id") or ""), 999),
-                -float(r.get("retrieval_score") or 0),
-            )
+        accumulated_records = self._rank_accumulated_records(
+            accumulated_records, slots, max_contexts=max_contexts, results=results
         )
-        accumulated_records = accumulated_records[:max_contexts]
         final_answer = self.generator_fn(query, accumulated_records, sequential_results=results)
         for repair_idx in range(answer_repair_rounds):
             if not self._answer_has_unresolved_ambiguity(final_answer, query, profile):
@@ -167,14 +168,9 @@ class SequentialRetrievalOrchestrator:
                     records_by_key=records_by_key,
                 )
                 processed_slot_keys.add(self._slot_key(slot))
-            slot_order = {slot.id: idx for idx, slot in enumerate(slots)}
-            accumulated_records.sort(
-                key=lambda r: (
-                    slot_order.get(str(r.get("retrieval_slot_id") or ""), 999),
-                    -float(r.get("retrieval_score") or 0),
-                )
+            accumulated_records = self._rank_accumulated_records(
+                accumulated_records, slots, max_contexts=max_contexts, results=results
             )
-            accumulated_records = accumulated_records[:max_contexts]
             final_answer = self.generator_fn(query, accumulated_records, sequential_results=results)
 
         return {
@@ -185,22 +181,148 @@ class SequentialRetrievalOrchestrator:
             "slots": [slot.__dict__ for slot in slots]
         }
 
+    def _canonical_record_key(self, record: Dict[str, Any]) -> str:
+        ref = normalized_legal_reference(record)
+        doc = ascii_lower(ref.get("document") or record.get("doc_name") or "")
+        article = str(ref.get("article") or "").strip()
+        clause = str(ref.get("clause") or "").strip()
+        point = str(ref.get("point") or "").strip().lower()
+        modality = str(record.get("rag_modality") or "text")
+        if doc and article and modality == "text":
+            return f"ref|{doc}|{article}|{clause}|{point}"
+        return self._record_key(record)
+
+    def _slot_rrf_weight(self, slot: SequentialEvidenceSlot) -> float:
+        if slot.facet == "source_image" or str(slot.id or "").startswith(("followup_", "repair_")):
+            return 0.6
+        return 1.0
+
+    def _interleave_records_by_slot(
+        self,
+        records: List[Dict[str, Any]],
+        slots: List[SequentialEvidenceSlot],
+        *,
+        max_contexts: int,
+    ) -> List[Dict[str, Any]]:
+        slot_order = {slot.id: idx for idx, slot in enumerate(slots)}
+        by_slot: Dict[str, List[Dict[str, Any]]] = {}
+        for record in records:
+            slot_id = str(record.get("retrieval_slot_id") or "")
+            by_slot.setdefault(slot_id, []).append(record)
+        for slot_records in by_slot.values():
+            slot_records.sort(
+                key=lambda r: -float(r.get("retrieval_rank_score") or r.get("retrieval_score") or 0.0)
+            )
+        ordered_slot_ids = sorted(by_slot.keys(), key=lambda sid: slot_order.get(sid, 999))
+        interleaved: List[Dict[str, Any]] = []
+        depth = 0
+        while len(interleaved) < max_contexts:
+            added_any = False
+            for sid in ordered_slot_ids:
+                bucket = by_slot[sid]
+                if depth < len(bucket):
+                    interleaved.append(bucket[depth])
+                    added_any = True
+                    if len(interleaved) >= max_contexts:
+                        break
+            if not added_any:
+                break
+            depth += 1
+        return interleaved
+
+    def _rank_accumulated_records(
+        self,
+        records: List[Dict[str, Any]],
+        slots: List[SequentialEvidenceSlot],
+        *,
+        max_contexts: int,
+        results: Optional[List[SequentialRetrievalResult]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Non-destructive Cross-Slot Reciprocal Rank Fusion over canonical legal keys."""
+        hit_results = [r for r in (results or []) if r.status == "hit" and r.records]
+        if not hit_results:
+            if not records:
+                return []
+            return self._interleave_records_by_slot(records, slots, max_contexts=max_contexts)
+        if len(hit_results) == 1:
+            return list(hit_results[0].records)[:max_contexts]
+
+        rrf_k = 60.0
+        rrf_scores: Dict[str, float] = {}
+        best_single_score: Dict[str, float] = {}
+        first_slot_order: Dict[str, int] = {}
+        representatives: Dict[str, Dict[str, Any]] = {}
+
+        for slot_idx, res in enumerate(hit_results):
+            weight = self._slot_rrf_weight(res.slot)
+            seen_in_slot: set[str] = set()
+            for rank, rec in enumerate(res.records):
+                ckey = self._canonical_record_key(rec)
+                if ckey in seen_in_slot:
+                    merge_record_assets(representatives[ckey], rec)
+                    continue
+                seen_in_slot.add(ckey)
+                rrf_scores[ckey] = rrf_scores.get(ckey, 0.0) + (weight / (rrf_k + rank + 1.0))
+                rec_score = float(rec.get("retrieval_rank_score") or rec.get("retrieval_score") or 0.0)
+                if ckey not in representatives:
+                    representatives[ckey] = dict(rec)
+                    best_single_score[ckey] = rec_score
+                    first_slot_order[ckey] = slot_idx
+                else:
+                    merge_record_assets(representatives[ckey], rec)
+                    if rec_score > best_single_score[ckey]:
+                        merged_reasons = sorted(set(
+                            (representatives[ckey].get("retrieval_reasons") or [])
+                            + (rec.get("retrieval_reasons") or [])
+                        ))
+                        updated = dict(rec)
+                        merge_record_assets(updated, representatives[ckey])
+                        updated["retrieval_reasons"] = merged_reasons
+                        representatives[ckey] = updated
+                        best_single_score[ckey] = rec_score
+                    else:
+                        representatives[ckey]["retrieval_reasons"] = sorted(set(
+                            (representatives[ckey].get("retrieval_reasons") or [])
+                            + (rec.get("retrieval_reasons") or [])
+                        ))
+
+        ordered_keys = sorted(
+            representatives.keys(),
+            key=lambda k: (-rrf_scores[k], -best_single_score[k], first_slot_order[k]),
+        )
+        fused: List[Dict[str, Any]] = []
+        for ckey in ordered_keys[:max_contexts]:
+            item = representatives[ckey]
+            item["retrieval_rank_score"] = round(rrf_scores[ckey] * 1000.0, 4)
+            fused.append(item)
+        return fused
+
     def _prepare_slots(self, profile: AdaptiveQueryProfile, original_query: str) -> List[SequentialEvidenceSlot]:
-        """Converts profile evidence slots into orchestrator slots."""
+        """Converts profile evidence slots into orchestrator slots, collapsing identical general-backed duplicates."""
         raw_slots = profile.evidence_slots or []
         if not raw_slots:
             return [SequentialEvidenceSlot(id="slot_0", query=original_query, reason="Fallback")]
 
+        ordered_raw = sorted(raw_slots, key=lambda s: int(s.get("priority") or 1))
+        general_family = {"general", "rule", "priority", "scenario"}
+        seen_general_queries: set[str] = set()
         slots = []
-        for i, s in enumerate(raw_slots):
+        for s in ordered_raw:
+            q_text = str(s.get("query") or original_query).strip()
+            facet = str(s.get("facet") or "general")
+            q_norm = ascii_lower(q_text)
+            if facet in general_family:
+                if q_norm in seen_general_queries:
+                    continue
+                seen_general_queries.add(q_norm)
             slots.append(SequentialEvidenceSlot(
-                id=f"slot_{i}",
-                query=str(s.get("query") or original_query).strip(),
-                facet=str(s.get("facet") or "general"),
-                priority=int(s.get("priority") or 1),
-                reason=str(s.get("reason") or "")
+                id=f"slot_{len(slots)}",
+                query=q_text,
+                facet=facet,
+                priority=int(s.get("priority") or (len(slots) + 1)),
+                reason=str(s.get("reason") or ""),
+                must_answer=bool(s.get("must_answer", True)),
             ))
-        slots.sort(key=lambda x: x.priority)
         return slots
 
     def _process_slot(
@@ -251,12 +373,7 @@ class SequentialRetrievalOrchestrator:
                 records_by_key[rid] = record
                 seen_keys.add(rid)
 
-    def _env_int(self, name: str, default: int, *, minimum: int, maximum: int) -> int:
-        try:
-            value = int(os.getenv(name, str(default)))
-        except Exception:
-            value = default
-        return max(minimum, min(value, maximum))
+    _env_int = staticmethod(_env_int)
 
     def _slot_key(self, slot: SequentialEvidenceSlot) -> str:
         return f"{slot.facet}|{ascii_lower(slot.query)}"
@@ -306,11 +423,15 @@ class SequentialRetrievalOrchestrator:
         vehicles = self._vehicle_groups_for_query(query)
         if needs_speed_thresholds:
             for vehicle in vehicles:
+                if self._existing_slots_cover_vehicle(existing_slots, vehicle):
+                    continue
                 if not self._vehicle_group_has_records(vehicle, records, speed_only=True):
                     followups.append(self._vehicle_speed_slot(vehicle, query, round_idx, len(followups)))
 
         if needs_vehicle_breakdown:
             for vehicle in vehicles:
+                if self._existing_slots_cover_vehicle(existing_slots, vehicle):
+                    continue
                 if not self._vehicle_group_has_records(vehicle, records, speed_only=False):
                     followups.append(self._vehicle_penalty_slot(vehicle, query, round_idx, len(followups)))
 
@@ -340,6 +461,8 @@ class SequentialRetrievalOrchestrator:
 
         for result in results:
             if result.slot.facet != "penalty" or result.status != "hit":
+                continue
+            if str(result.slot.id or "").startswith(("followup_", "repair_")):
                 continue
             if self._records_have_penalty_amount(result.records):
                 continue
@@ -389,9 +512,7 @@ class SequentialRetrievalOrchestrator:
             has_motorbike = "mo to" in aa or "xe may" in aa or "gan may" in aa
             if not ("o to" in aa and has_motorbike and "may chuyen dung" in aa):
                 return True
-        if self._looks_like_speed_query(qa) and "05 km/h" in aa and "theo quy dinh" in aa:
-            return True
-        return False
+        return bool(self._looks_like_speed_query(qa) and "05 km/h" in aa and "theo quy dinh" in aa)
 
     def _answer_repair_slots(
         self,
@@ -440,24 +561,27 @@ class SequentialRetrievalOrchestrator:
         values = [slot.priority for slot in existing_slots] + [slot.priority for slot in followups]
         return (max(values) if values else 0) + 1
 
-    def _looks_like_penalty_query(self, qa: str) -> bool:
-        return any(
-            term in qa
-            for term in [
-                "phat",
-                "xu phat",
-                "muc phat",
-                "tru diem",
-                "tuoc",
-                "tam giu",
-                "bi gi",
-                "xu ly",
-                "vi pham",
-            ]
-        )
+    def _existing_slots_cover_vehicle(self, slots: List[SequentialEvidenceSlot], vehicle: str) -> bool:
+        label = ascii_lower(self._vehicle_label(vehicle))
+        hint = ascii_lower(self._vehicle_article_hint(vehicle))
+        articles = VEHICLE_ARTICLES.get(vehicle, set())
+        for slot in slots:
+            if slot.facet != "penalty":
+                continue
+            sq = ascii_lower(slot.query)
+            if (label and label in sq) or (hint and hint in sq):
+                return True
+            if any(re.search(rf"\bdieu\s+{re.escape(art)}\b", sq) for art in articles):
+                return True
+        return False
 
-    def _looks_like_speed_query(self, qa: str) -> bool:
-        return any(term in qa for term in ["toc do", "qua toc", "p127", "p.127"])
+    def _looks_like_penalty_query(self, qa: str) -> bool:
+        return has_penalty_intent_terms(qa)
+
+    _looks_like_speed_query = staticmethod(looks_like_speed_query)
+    _vehicle_scope = staticmethod(vehicle_scope)
+    _vehicle_label = staticmethod(vehicle_label)
+    _vehicle_article_hint = staticmethod(vehicle_article_hint)
 
     def _needs_vehicle_breakdown(self, query: str) -> bool:
         qa = ascii_lower(query)
@@ -465,9 +589,11 @@ class SequentialRetrievalOrchestrator:
             return False
         if not self._looks_like_penalty_query(qa):
             return False
+        if is_non_driver_penalty_query(qa):
+            return False
         return any(
             term in qa
-            for term in [
+            for term in (
                 "xe",
                 "phuong tien",
                 "vi pham",
@@ -478,54 +604,14 @@ class SequentialRetrievalOrchestrator:
                 "p.127",
                 "tat ca",
                 "toan bo",
-            ]
+            )
         )
 
-    def _vehicle_scope(self, query: str) -> str:
-        qa = ascii_lower(query)
-        if "may chuyen dung" in qa:
-            return "specialized"
-        if any(term in qa for term in ["xe may", "mo to", "gan may"]):
-            return "motorbike"
-        if any(term in qa for term in ["o to", "xe hoi", "xe con", "xe tai", "xe khach"]):
-            return "car"
-        if "xe dap" in qa or "tho so" in qa:
-            return "bicycle"
-        return ""
-
     def _vehicle_groups_for_query(self, query: str) -> List[str]:
-        scope = self._vehicle_scope(query)
-        if scope:
-            return [scope]
-        qa = ascii_lower(query)
-        groups = ["car", "motorbike", "specialized"]
-        if not self._looks_like_speed_query(qa) or any(term in qa for term in ["tat ca", "toan bo", "phuong tien", "chay xe"]):
-            groups.append("bicycle")
-        return groups
+        return vehicle_groups_for_query(query, prefer_explicit_scope=True)
 
     def _vehicle_articles(self, vehicle: str) -> set[str]:
-        return {
-            "car": {"6", "13"},
-            "motorbike": {"7", "14"},
-            "specialized": {"8", "15"},
-            "bicycle": {"9"},
-        }.get(vehicle, set())
-
-    def _vehicle_label(self, vehicle: str) -> str:
-        return {
-            "car": "ô tô, xe chở hàng bốn bánh có gắn động cơ và các loại xe tương tự ô tô",
-            "motorbike": "mô tô, xe gắn máy và các loại xe tương tự xe mô tô/xe gắn máy",
-            "specialized": "xe máy chuyên dùng",
-            "bicycle": "xe đạp, xe đạp máy và xe thô sơ khác",
-        }.get(vehicle, vehicle)
-
-    def _vehicle_article_hint(self, vehicle: str) -> str:
-        return {
-            "car": "Điều 6 và Điều 13",
-            "motorbike": "Điều 7 và Điều 14",
-            "specialized": "Điều 8 và Điều 15",
-            "bicycle": "Điều 9",
-        }.get(vehicle, "")
+        return VEHICLE_ARTICLES.get(vehicle, set())
 
     def _vehicle_group_has_records(self, vehicle: str, records: List[Dict[str, Any]], *, speed_only: bool) -> bool:
         articles = self._vehicle_articles(vehicle)

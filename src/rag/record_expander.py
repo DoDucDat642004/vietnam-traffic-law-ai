@@ -1,7 +1,6 @@
 import hashlib
 import json
 import os
-import pickle
 import re
 from pathlib import Path
 from typing import Any
@@ -51,7 +50,7 @@ def _expanded_cache_path(processed_path: str | Path) -> Path | None:
     }
     digest = hashlib.sha256(json.dumps(signature, sort_keys=True).encode("utf-8")).hexdigest()[:16]
     cache_dir = Path(os.getenv("RAG_EXPANDED_RECORDS_CACHE_DIR", "data/vector_db/expanded_records_cache"))
-    return cache_dir / f"{digest}.pkl"
+    return cache_dir / f"{digest}.json"
 
 
 def load_processed_records(processed_path: str | Path = "data/processed") -> list[dict[str, Any]]:
@@ -65,7 +64,7 @@ def load_processed_records(processed_path: str | Path = "data/processed") -> lis
                 data = json.load(f)
             if isinstance(data, list):
                 records.extend(record for record in data if isinstance(record, dict))
-        except Exception:
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
             continue
     return records
 
@@ -130,12 +129,24 @@ def _tables_for_record(record: dict[str, Any]) -> list[dict[str, Any]]:
     return _dedupe_assets(record.get("tables", []) or [], keys=("id", "page", "image_path", "text"))
 
 
+def _figures_by_code(figures: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    by_code: dict[str, dict[str, Any]] = {}
+    for fig in figures:
+        if not isinstance(fig, dict):
+            continue
+        code = normalize_sign_code(str(fig.get("code") or ""))
+        if code and code not in by_code:
+            by_code[code] = fig
+    return by_code
+
+
 def expand_record(record: dict[str, Any]) -> list[dict[str, Any]]:
     """Expand one canonical legal record into independently retrievable modalities."""
     out: list[dict[str, Any]] = []
     record = dict(record)
     record["legal_reference"] = normalized_legal_reference(record)
     record["figures"] = _figures_for_record(record)
+    record["figures_by_code"] = _figures_by_code(record["figures"])
     record["figure_refs"] = [fig.get("id") for fig in record["figures"] if fig.get("id")]
     record["tables"] = _tables_for_record(record)
     record["table_refs"] = [table.get("id") for table in record["tables"] if table.get("id")]
@@ -249,12 +260,12 @@ def load_expanded_records(processed_path: str | Path = "data/processed") -> list
     cache_path = _expanded_cache_path(processed_path) if use_cache else None
     if cache_path and cache_path.exists():
         try:
-            with cache_path.open("rb") as f:
-                cached = pickle.load(f)
+            with cache_path.open("r", encoding="utf-8") as f:
+                cached = json.load(f)
             if isinstance(cached, list):
                 return cached
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            cached = None
 
     expanded: list[dict[str, Any]] = []
     for record in load_processed_records(processed_path):
@@ -262,8 +273,8 @@ def load_expanded_records(processed_path: str | Path = "data/processed") -> list
     if cache_path:
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            with cache_path.open("wb") as f:
-                pickle.dump(expanded, f, protocol=pickle.HIGHEST_PROTOCOL)
-        except Exception:
-            pass
+            with cache_path.open("w", encoding="utf-8") as f:
+                json.dump(expanded, f, ensure_ascii=False)
+        except OSError:
+            cache_path = None
     return expanded

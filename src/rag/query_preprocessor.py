@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Sequence
 
 from src.rag.legal_utils import SIGN_CODE_RE, ascii_lower
 from src.rag.model_policy import generate_content_with_fallback
+from src.rag.query_classifiers import has_penalty_intent_terms
+from src.rag.rag_environment import _env_bool, _env_int
 
 logger = logging.getLogger("query_preprocessor")
 
@@ -127,8 +128,10 @@ def missing_data_hints(query: str) -> List[str]:
         "may chuyen dung",
         "xe dap",
         "tho so",
+        "nguoi di bo",
+        "di bo",
     ]
-    penalty_like = any(term in qa for term in ["phat", "xu phat", "muc phat", "vi pham", "bi gi", "xu ly", "tru diem", "tuoc"])
+    penalty_like = has_penalty_intent_terms(qa)
     vehicle_like = any(term in qa for term in ["xe", "phuong tien", "chay", "toc do", "bien", "p127", "p.127", "tat ca", "toan bo"])
     sanction_catalog = (
         any(term in qa for term in ["cac hanh vi", "nhung hanh vi", "hanh vi nao", "danh sach hanh vi", "toan bo hanh vi"])
@@ -426,18 +429,3 @@ def _word_count(value: str) -> int:
 def _rough_tokens(value: str) -> int:
     text = value or ""
     return max(_word_count(text), len(text) // 4)
-
-
-def _env_bool(name: str, default: bool) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _env_int(name: str, default: int, minimum: int, maximum: int) -> int:
-    try:
-        value = int(os.getenv(name, str(default)))
-    except Exception:
-        value = default
-    return max(minimum, min(value, maximum))

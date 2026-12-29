@@ -10,10 +10,29 @@ from src.rag.legal_utils import (
     extract_explicit_legal_refs,
     looks_like_statutory_fine_cap_query,
 )
+from src.rag.query_classifiers import (
+    focused_slot_query,
+    has_penalty_intent_terms,
+    is_non_driver_penalty_query,
+    looks_like_aggregation,
+    looks_like_definition_query,
+    looks_like_document_overview,
+    looks_like_legal_detail,
+    looks_like_license_points_fact,
+    looks_like_out_of_scope,
+    looks_like_penalty_behavior,
+    looks_like_priority_query,
+    looks_like_procedure_query,
+    looks_like_source_image,
+    looks_like_speed_query,
+    looks_like_table_query_norm,
+    vehicle_article_hint,
+    vehicle_groups_for_query,
+    vehicle_label,
+    vehicle_scope,
+)
 
-# --- Logging Configuration ---
 logger = logging.getLogger("AdaptiveQuestionAnalyzer")
-
 
 @dataclass
 class AdaptiveQueryProfile:
@@ -48,14 +67,12 @@ class AdaptiveQueryProfile:
             "decomposition_source": self.decomposition_source
         }
 
-
 class AdaptiveQuestionAnalyzer:
     """
     Analyzes legal queries to optimize retrieval strategies.
     Supports Laws, Decrees, Circulars, and Technical Regulations (QCVN).
     """
 
-    # Keyword mappings for broad document identification
     DOC_KEYWORDS = {
         "Nghị định 168/2024/NĐ-CP": ["phat", "xu phat", "muc phat", "tru diem", "tuoc bang"],
         "Luật Trật tự ATGT 2024": ["quy tac", "tin hieu", "lan duong", "bien bao", "giay phep", "bang lai"],
@@ -94,6 +111,20 @@ class AdaptiveQuestionAnalyzer:
             decomposition_source=source,
         )
 
+    _VEHICLE_TERMS: Tuple[str, ...] = (
+        "o to", "xe hoi", "xe con", "xe tai", "xe khach",
+        "xe may", "mo to", "gan may", "may chuyen dung", "xe dap", "tho so",
+        "nguoi di bo", "di bo",
+    )
+
+    _FACET_COMPLEXITY_WEIGHTS: Tuple[Tuple[str, int, str], ...] = (
+        ("scenario", 2, "Có tình huống thực tế cần bóc tách theo diễn biến"),
+        ("priority", 2, "Có yếu tố quyền ưu tiên/nhường đường"),
+        ("source_image", 1, "Cần truy xuất ảnh căn cứ từ văn bản gốc"),
+        ("document_overview", 2, "Cần thống kê cấu trúc văn bản thay vì tìm kiếm ngữ nghĩa thông thường"),
+        ("legal_detail", 4, "Cần gom đầy đủ toàn bộ cấu trúc điều/khoản/điểm"),
+    )
+
     def _calculate_complexity(
         self,
         q: str,
@@ -103,9 +134,23 @@ class AdaptiveQuestionAnalyzer:
         slot_count: int,
     ) -> Tuple[int, List[str]]:
         """Heuristic complexity scoring based on length, entities, and keywords."""
+        score, reasons = self._score_length_and_structure(q, facets, slot_count)
+        sig_score, sig_reasons = self._score_query_signals(q, qa, facets)
+        facet_score, facet_reasons = self._score_facet_weights(qa, facets)
+        score += sig_score + facet_score
+        reasons.extend(sig_reasons)
+        reasons.extend(facet_reasons)
+        if "out_of_scope" in facets:
+            score = max(score, 1)
+            reasons.append("Câu hỏi nằm ngoài phạm vi luật giao thông đường bộ")
+        score, reasons = self._apply_complexity_overrides(q, qa, plan, facets, slot_count, score, reasons)
+        return min(score, 12), list(dict.fromkeys(reasons))
+
+    def _score_length_and_structure(
+        self, q: str, facets: List[str], slot_count: int
+    ) -> Tuple[int, List[str]]:
         score = 0
         reasons: List[str] = []
-        
         word_count = len(q.split())
         if word_count > 35:
             score += 4
@@ -130,80 +175,65 @@ class AdaptiveQuestionAnalyzer:
         elif slot_count >= 2:
             score += 2
             reasons.append("Cần truy vấn tuần tự nhiều câu hỏi con")
+        return score, reasons
 
-        vehicle_terms = [
-            "o to",
-            "xe hoi",
-            "xe con",
-            "xe tai",
-            "xe khach",
-            "xe may",
-            "mo to",
-            "gan may",
-            "may chuyen dung",
-            "xe dap",
-            "tho so",
-        ]
-        has_vehicle_scope = any(term in qa for term in vehicle_terms)
-        penalty_like = "penalty" in facets or any(term in qa for term in ["phat", "xu phat", "muc phat", "vi pham", "bi gi", "xu ly"])
+    def _score_query_signals(self, q: str, qa: str, facets: List[str]) -> Tuple[int, List[str]]:
+        score = 0
+        reasons: List[str] = []
+        has_vehicle_scope = any(term in qa for term in self._VEHICLE_TERMS)
+        penalty_like = "penalty" in facets or has_penalty_intent_terms(qa)
         if (
             penalty_like
             and "aggregation" not in facets
             and not has_vehicle_scope
-            and any(term in qa for term in ["xe", "phuong tien", "chay", "toc do", "bien", "p127", "p.127", "tat ca", "toan bo"])
+            and not self._is_non_driver_penalty_query(qa)
+            and any(term in qa for term in ("xe", "phuong tien", "chay", "toc do", "bien", "p127", "p.127", "tat ca", "toan bo"))
         ):
             score += 4
             reasons.append("Câu hỏi xử phạt chưa nêu loại phương tiện nên phải bao phủ nhiều nhóm xe")
 
-        if any(term in qa for term in ["toc do", "qua toc", "p127", "p.127"]) and not re.search(r"\d+(?:[.,]\d+)?\s*km/?h", qa):
+        if any(term in qa for term in ("toc do", "qua toc", "p127", "p.127")) and not re.search(r"\d+(?:[.,]\d+)?\s*km/?h", qa):
             score += 2
             reasons.append("Câu hỏi tốc độ chưa nêu ngưỡng km/h cụ thể")
 
-        if SIGN_CODE_RE.search(q):
-            score += 2
-            reasons.append("Chứa mã hiệu biển báo")
+        signal_checks = (
+            (bool(SIGN_CODE_RE.search(q)), 2, "Chứa mã hiệu biển báo"),
+            (bool(extract_explicit_legal_refs(q)), 2, "Có tham chiếu điều/khoản pháp luật cụ thể"),
+            (len(re.findall(r"\b\d+(?:[.,]\d+)?\b", qa)) >= 2, 1, "Có nhiều dữ kiện số cần đối chiếu"),
+            (any(k in qa for k in ("tong hop", "tong cong", "tong hau qua", "cong don", "vua", "dong thoi", "cung luc")), 3, "Yêu cầu tổng hợp nhiều hành vi"),
+            (any(k in qa for k in ("neu", "truong hop", "so sanh", "khac nhau", "ngoai ra", "trong khi")), 2, "Có điều kiện hoặc yêu cầu so sánh"),
+        )
+        for matched, delta, reason in signal_checks:
+            if matched:
+                score += delta
+                reasons.append(reason)
+        return score, reasons
 
-        if extract_explicit_legal_refs(q):
-            score += 2
-            reasons.append("Có tham chiếu điều/khoản pháp luật cụ thể")
-
-        if len(re.findall(r"\b\d+(?:[.,]\d+)?\b", qa)) >= 2:
-            score += 1
-            reasons.append("Có nhiều dữ kiện số cần đối chiếu")
-
-        if any(k in qa for k in ["tong hop", "tong cong", "tong hau qua", "cong don", "vua", "dong thoi", "cung luc"]):
-            score += 3
-            reasons.append("Yêu cầu tổng hợp nhiều hành vi")
-
-        if any(k in qa for k in ["neu", "truong hop", "so sanh", "khac nhau", "ngoai ra", "trong khi"]):
-            score += 2
-            reasons.append("Có điều kiện hoặc yêu cầu so sánh")
-
-        if "scenario" in facets:
-            score += 2
-            reasons.append("Có tình huống thực tế cần bóc tách theo diễn biến")
+    def _score_facet_weights(self, qa: str, facets: List[str]) -> Tuple[int, List[str]]:
+        score = 0
+        reasons: List[str] = []
+        for facet, delta, reason in self._FACET_COMPLEXITY_WEIGHTS:
+            if facet in facets:
+                score += delta
+                reasons.append(reason)
         if "aggregation" in facets:
             score += 3
             reasons.append("Cần thống kê/tổng hợp trên nhiều bản ghi thay vì trả lời một đoạn luật")
             if self._looks_like_sanction_catalog(qa):
                 score += 2
                 reasons.append("Cần quét danh mục chế tài trên toàn bộ bản ghi phù hợp")
-        if "out_of_scope" in facets:
-            score = max(score, 1)
-            reasons.append("Câu hỏi nằm ngoài phạm vi luật giao thông đường bộ")
-        if "priority" in facets:
-            score += 2
-            reasons.append("Có yếu tố quyền ưu tiên/nhường đường")
-        if "source_image" in facets:
-            score += 1
-            reasons.append("Cần truy xuất ảnh căn cứ từ văn bản gốc")
-        if "document_overview" in facets:
-            score += 2
-            reasons.append("Cần thống kê cấu trúc văn bản thay vì tìm kiếm ngữ nghĩa thông thường")
-        if "legal_detail" in facets:
-            score += 4
-            reasons.append("Cần gom đầy đủ toàn bộ cấu trúc điều/khoản/điểm")
+        return score, reasons
 
+    def _apply_complexity_overrides(
+        self,
+        q: str,
+        qa: str,
+        plan: Any,
+        facets: List[str],
+        slot_count: int,
+        score: int,
+        reasons: List[str],
+    ) -> Tuple[int, List[str]]:
         if self._is_simple_vehicle_penalty_query(q, qa, facets, slot_count):
             score = min(score, 2)
             reasons = [
@@ -226,8 +256,7 @@ class AdaptiveQuestionAnalyzer:
         elif difficulty_hint == "medium":
             score = max(score, 3)
             reasons.append("AI planner đánh giá là câu hỏi trung bình")
-
-        return min(score, 12), list(dict.fromkeys(reasons))
+        return score, reasons
 
     def _is_simple_vehicle_penalty_query(self, q: str, qa: str, facets: List[str], slot_count: int) -> bool:
         meaningful = {facet for facet in facets if facet != "general"}
@@ -313,6 +342,13 @@ class AdaptiveQuestionAnalyzer:
             return slots
         if not self._vehicle_scope(q):
             return slots
+        distinct_penalty_targets = {
+            ascii_lower(focused_slot_query(str(slot.get("query") or "")))
+            for slot in slots
+            if str(slot.get("facet") or "general") == "penalty"
+        }
+        if len(distinct_penalty_targets) >= 2:
+            return slots
         behavior_count = len([
             code for code, terms, _description, facet in self._known_behavior_patterns()
             if facet == "penalty" and any(term in qa for term in terms)
@@ -341,16 +377,18 @@ class AdaptiveQuestionAnalyzer:
     def _has_similar_slot(self, candidate: Dict[str, Any], slots: List[Dict[str, Any]]) -> bool:
         candidate_facet = str(candidate.get("facet") or "general")
         candidate_query = str(candidate.get("query") or "")
-        candidate_terms = set(re.findall(r"[a-z0-9đ]+", ascii_lower(candidate_query)))
-        candidate_vehicle = self._slot_vehicle_marker(candidate_query)
+        candidate_focus = focused_slot_query(candidate_query)
+        candidate_terms = set(re.findall(r"[a-z0-9đ]+", ascii_lower(candidate_focus)))
+        candidate_vehicle = self._slot_vehicle_marker(candidate_focus)
         for slot in slots:
             if str(slot.get("facet") or "general") != candidate_facet:
                 continue
             slot_query = str(slot.get("query") or "")
-            slot_vehicle = self._slot_vehicle_marker(slot_query)
+            slot_focus = focused_slot_query(slot_query)
+            slot_vehicle = self._slot_vehicle_marker(slot_focus)
             if (candidate_vehicle or slot_vehicle) and candidate_vehicle != slot_vehicle:
                 continue
-            slot_terms = set(re.findall(r"[a-z0-9đ]+", ascii_lower(slot_query)))
+            slot_terms = set(re.findall(r"[a-z0-9đ]+", ascii_lower(slot_focus)))
             if not candidate_terms or not slot_terms:
                 continue
             overlap = len(candidate_terms & slot_terms) / max(1, len(candidate_terms | slot_terms))
@@ -393,7 +431,7 @@ class AdaptiveQuestionAnalyzer:
         if self._looks_like_document_overview(qa):
             slots.append({
                 "facet": "document_overview",
-                "query": f"Tra cứu cấu trúc văn bản, số điều, danh sách điều/chương và tiêu đề điều trong câu hỏi: {q}",
+                "query": q,
                 "priority": 1,
                 "reason": "Cần trả lời bằng thống kê cấu trúc văn bản, không chỉ tìm đoạn ngữ nghĩa.",
                 "must_answer": True,
@@ -402,7 +440,7 @@ class AdaptiveQuestionAnalyzer:
         if aggregation_like:
             slots.append({
                 "facet": "aggregation",
-                "query": f"Thống kê/tổng hợp dữ liệu pháp lý liên quan đến câu hỏi: {q}",
+                "query": q,
                 "priority": 1,
                 "reason": "Cần tính toán trên nhiều bản ghi có cấu trúc, không ước lượng bằng ngôn ngữ.",
                 "must_answer": True,
@@ -411,7 +449,7 @@ class AdaptiveQuestionAnalyzer:
         if self._looks_like_legal_detail(qa):
             slots.append({
                 "facet": "legal_detail",
-                "query": f"Gom đầy đủ nội dung điều/khoản/điểm được hỏi, bao gồm tiêu đề, khoản, điểm, mức tiền, ngưỡng và hình thức bổ sung nếu có trong câu hỏi: {q}",
+                "query": q,
                 "priority": 1,
                 "reason": "Cần lấy toàn bộ cấu trúc điều luật thay vì vài đoạn rời.",
                 "must_answer": True,
@@ -420,7 +458,7 @@ class AdaptiveQuestionAnalyzer:
         if SIGN_CODE_RE.search(q or "") or ("bien" in qa and any(k in qa for k in ["hinh", "mau", "nhu the nao", "y nghia", "qcvn"])):
             slots.append({
                 "facet": "sign",
-                "query": f"Xác định biển báo/vạch kẻ, hình dạng, ý nghĩa và căn cứ áp dụng trong câu hỏi: {q}",
+                "query": q,
                 "priority": 1,
                 "reason": "Cần hiểu đúng biển báo/vạch kẻ trước khi kết luận."
             })
@@ -428,7 +466,7 @@ class AdaptiveQuestionAnalyzer:
         if self._looks_like_table_query(qa):
             slots.append({
                 "facet": "table",
-                "query": f"Tra cứu bảng/phụ lục/thông số kỹ thuật liên quan đến câu hỏi: {q}",
+                "query": q,
                 "priority": 2,
                 "reason": "Yêu cầu dữ liệu dạng bảng hoặc thông số"
             })
@@ -436,23 +474,23 @@ class AdaptiveQuestionAnalyzer:
         if self._looks_like_source_image(qa):
             slots.append({
                 "facet": "source_image",
-                "query": f"Tìm ảnh trang gốc, hình, bảng hoặc phụ lục trong văn bản làm căn cứ trực quan cho câu hỏi: {q}",
+                "query": f"Tìm ảnh trang gốc, hình, bảng hoặc phụ lục cho câu hỏi: {q}",
                 "priority": 6,
                 "reason": "Yêu cầu ảnh căn cứ từ văn bản gốc"
             })
 
-        if any(k in qa for k in ["xe uu tien", "quyen uu tien", "uu tien", "nhuong duong", "cuu thuong", "chua chay", "cong an", "quan su", "doan xe"]):
+        if looks_like_priority_query(qa):
             slots.append({
                 "facet": "priority",
-                "query": f"Tra cứu quy định về quyền ưu tiên, thứ tự nhường đường và điều kiện áp dụng cho câu hỏi: {q}",
+                "query": q,
                 "priority": 2,
                 "reason": "Yêu cầu xác định trường hợp ưu tiên"
             })
 
-        if any(k in qa for k in ["tinh huong", "truong hop", "neu", "khi", "dang", "sau do", "dong thoi", "cung luc", "nga tu", "giao nhau", "vong xuyen"]):
+        if any(k in qa for k in ["tinh huong", "truong hop", "neu", "sau do", "dong thoi", "cung luc", "nga tu", "giao nhau", "vong xuyen"]):
             slots.append({
                 "facet": "scenario",
-                "query": f"Tra cứu căn cứ xử lý tình huống thực tế nhiều bước, gồm chủ thể, hành vi, thời điểm và điều kiện trong câu hỏi: {q}",
+                "query": q,
                 "priority": 1,
                 "reason": "Cần bóc tách diễn biến thực tế trước khi kết luận"
             })
@@ -460,35 +498,28 @@ class AdaptiveQuestionAnalyzer:
         if any(k in qa for k in ["co duoc", "duoc phep", "quy dinh", "lan duong", "den do", "nguoc chieu"]):
             slots.append({
                 "facet": "rule",
-                "query": f"Tra cứu quy tắc pháp lý và điều kiện áp dụng cho câu hỏi: {q}",
+                "query": q,
                 "priority": 3,
                 "reason": "Yêu cầu xác định quy định nền"
             })
 
-        if (
-            statutory_fine_cap
-            or any(k in qa for k in ["la gi", "khai niem", "dinh nghia", "nghia la gi"])
-            or self._looks_like_license_points_fact(qa)
-        ):
+        if statutory_fine_cap or looks_like_definition_query(qa):
             slots.append({
                 "facet": "definition",
-                "query": f"Tra cứu định nghĩa, quy định nền và căn cứ trực tiếp liên quan đến câu hỏi: {q}",
+                "query": q,
                 "priority": 3,
                 "reason": "Yêu cầu một quy định/khái niệm pháp lý tổng quát.",
                 "must_answer": True,
             })
 
-        penalty_like = any(
-            k in qa
-            for k in ["phat", "xu phat", "muc phat", "bao nhieu tien", "bi gi", "xu ly", "vi pham", "tru diem", "tuoc"]
-        )
+        penalty_like = has_penalty_intent_terms(qa, include_amount=True)
         if penalty_like and not statutory_fine_cap and not (aggregation_like and not has_specific_behavior):
             behavior_slots = self._known_behavior_slots(q, qa, start_priority=4)
             if not behavior_slots:
                 behavior_slots = self._compound_penalty_slots(q, qa, start_priority=4)
             penalty_slots = behavior_slots or [{
                 "facet": "penalty",
-                "query": f"Tra cứu mức phạt tiền, trừ điểm, tước giấy phép và biện pháp bổ sung cho hành vi trong câu hỏi: {q}",
+                "query": q,
                 "priority": 4,
                 "reason": "Yêu cầu tra cứu mức xử phạt",
                 "must_answer": True,
@@ -503,7 +534,7 @@ class AdaptiveQuestionAnalyzer:
         if self._looks_like_procedure_query(qa):
             slots.append({
                 "facet": "procedure",
-                "query": f"Tra cứu thủ tục, hồ sơ, thời hạn và cơ quan xử lý liên quan đến câu hỏi: {q}",
+                "query": q,
                 "priority": 5,
                 "reason": "Yêu cầu thủ tục hành chính"
             })
@@ -575,29 +606,28 @@ class AdaptiveQuestionAnalyzer:
             })
         return out[:4]
 
+    _is_non_driver_penalty_query = staticmethod(is_non_driver_penalty_query)
+
     def _known_behavior_slots(self, q: str, qa: str, *, start_priority: int) -> List[Dict[str, Any]]:
+        if self._is_non_driver_penalty_query(qa):
+            return []
+        matched = [
+            (code, description, facet)
+            for code, terms, description, facet in self._known_behavior_patterns()
+            if any(term in qa for term in terms)
+        ]
+        if len(matched) < 2:
+            return []
         slots: List[Dict[str, Any]] = []
-        for code, terms, description, facet in self._known_behavior_patterns():
-            if not any(term in qa for term in terms):
-                continue
+        for code, description, facet in matched:
             if facet == "rule":
-                subquery = (
-                    "Tra cứu điều kiện pháp lý và căn cứ áp dụng cho riêng vấn đề: "
-                    f"{description}. Ngữ cảnh câu hỏi gốc: {q}"
-                )
+                subquery = f"Riêng vấn đề: {description}. Ngữ cảnh: {q}"
                 reason = "Tách riêng điều kiện nền để không trộn với phần xử phạt."
             elif code == "accident":
-                subquery = (
-                    "Tra cứu trách nhiệm, nghĩa vụ tại hiện trường, mức xử phạt tăng nặng và hậu quả pháp lý "
-                    f"cho riêng vấn đề: {description}. Ngữ cảnh câu hỏi gốc: {q}"
-                )
+                subquery = f"Riêng hành vi: {description}. Ngữ cảnh: {q}"
                 reason = "Tách riêng hậu quả tai nạn vì có thể kéo theo nhiều nhánh trách nhiệm."
             else:
-                subquery = (
-                    "Tra cứu mức phạt tiền, trừ điểm giấy phép lái xe, tước giấy phép và biện pháp bổ sung "
-                    f"theo Nghị định 168/2024/NĐ-CP cho riêng hành vi: {description}. "
-                    f"Ngữ cảnh câu hỏi gốc: {q}"
-                )
+                subquery = f"Riêng hành vi: {description}. Ngữ cảnh: {q}"
                 reason = "Tách riêng từng hành vi để không bỏ sót hoặc cộng sai mức xử phạt."
             slots.append({
                 "facet": facet,
@@ -612,9 +642,21 @@ class AdaptiveQuestionAnalyzer:
         return [
             (
                 "underage_license",
-                ["chua du tuoi", "khong du tuoi", "chua du 18", "duoi 18", "17 tuoi", "nguoi 17", "gplx hang a", "giay phep lai xe hang a"],
-                "độ tuổi, điều kiện giấy phép lái xe và xe mô tô/xe gắn máy phân khối lớn",
+                ["chua du tuoi", "khong du tuoi", "chua du 18", "duoi 18", "duoi 16", "14 tuoi", "15 tuoi", "16 tuoi", "17 tuoi", "nguoi 17", "gplx hang a", "giay phep lai xe hang a"],
+                "độ tuổi của người lái xe, điều kiện giấy phép lái xe và điều khiển phương tiện",
                 "rule",
+            ),
+            (
+                "underage_penalty",
+                ["chua du tuoi", "khong du tuoi", "chua du 18", "duoi 18", "duoi 16", "14 tuoi", "15 tuoi", "16 tuoi", "17 tuoi", "nguoi 17"],
+                "người chưa đủ tuổi điều khiển xe mô tô, xe gắn máy hoặc xe ô tô tham gia giao thông",
+                "penalty",
+            ),
+            (
+                "owner_handover",
+                ["giao xe", "chu xe giao", "de nguoi khong du dieu kien", "chu phuong tien giao", "dung ten xe", "phat lay"],
+                "chủ phương tiện giao xe hoặc để người không đủ điều kiện điều khiển xe tham gia giao thông",
+                "penalty",
             ),
             (
                 "red_light",
@@ -648,8 +690,8 @@ class AdaptiveQuestionAnalyzer:
             ),
             (
                 "phone",
-                ["dien thoai", "thiet bi am thanh", "dung tay cam va su dung dien thoai"],
-                "sử dụng điện thoại hoặc thiết bị âm thanh khi điều khiển phương tiện",
+                ["dung tay cam", "su dung dien thoai", "nghe dien thoai", "goi dien thoai", "bam dien thoai", "xem dien thoai", "cam dien thoai", "thiet bi am thanh", "tai nghe"],
+                "dùng tay cầm và sử dụng điện thoại khi đang điều khiển phương tiện",
                 "penalty",
             ),
             (
@@ -667,9 +709,9 @@ class AdaptiveQuestionAnalyzer:
         ]
 
     def _ambiguous_vehicle_penalty_slots(self, q: str, qa: str, *, start_priority: int) -> List[Dict[str, Any]]:
-        if self._vehicle_scope(q):
+        if self._vehicle_scope(q) or self._is_non_driver_penalty_query(qa):
             return []
-        if not any(term in qa for term in ["phat", "xu phat", "muc phat", "bi gi", "xu ly", "vi pham", "tru diem", "tuoc"]):
+        if not has_penalty_intent_terms(qa):
             return []
         if not any(term in qa for term in ["xe", "phuong tien", "chay", "toc do", "bien", "p127", "p.127", "tat ca", "toan bo"]):
             return []
@@ -679,22 +721,12 @@ class AdaptiveQuestionAnalyzer:
         for vehicle in self._vehicle_groups_for_query(q):
             label = self._vehicle_label(vehicle)
             article_hint = self._vehicle_article_hint(vehicle)
-            if speed_query:
-                query = (
-                    f"Tra cứu đầy đủ mọi mức xử phạt chạy quá tốc độ/P.127 cho {label} "
-                    f"theo {article_hint} Nghị định 168/2024/NĐ-CP: mốc km/h, điểm/khoản, "
-                    "phạt tiền bằng số, trừ điểm, tước GPLX/tạm giữ nếu có. "
-                    f"Câu hỏi gốc: {q}"
-                )
-                reason = "Câu hỏi tốc độ chưa nêu loại phương tiện nên phải tách riêng từng nhóm xe."
-            else:
-                query = (
-                    f"Tra cứu khả năng xử phạt cho {label} theo {article_hint} Nghị định 168/2024/NĐ-CP. "
-                    "Nếu câu hỏi gốc mơ hồ, lấy đủ hành vi liên quan cùng mức tiền, trừ điểm, "
-                    "tước GPLX/tạm giữ nếu có; không chỉ ghi 'theo quy định'. "
-                    f"Câu hỏi gốc: {q}"
-                )
-                reason = "Câu hỏi xử phạt chưa nêu loại phương tiện nên phải bao phủ từng nhóm xe."
+            query = f"{q} ({label}, {article_hint})"
+            reason = (
+                "Câu hỏi tốc độ chưa nêu loại phương tiện nên phải tách riêng từng nhóm xe."
+                if speed_query
+                else "Câu hỏi xử phạt chưa nêu loại phương tiện nên phải bao phủ từng nhóm xe."
+            )
             slots.append({
                 "facet": "penalty",
                 "query": query,
@@ -704,109 +736,14 @@ class AdaptiveQuestionAnalyzer:
             })
         return slots[:6]
 
-    def _vehicle_scope(self, query: str) -> str:
-        qa = ascii_lower(query)
-        if "may chuyen dung" in qa:
-            return "specialized"
-        if any(term in qa for term in ["xe may", "mo to", "gan may"]):
-            return "motorbike"
-        if any(term in qa for term in ["o to", "xe hoi", "xe con", "xe tai", "xe khach"]):
-            return "car"
-        if "xe dap" in qa or "tho so" in qa:
-            return "bicycle"
-        return ""
-
-    def _vehicle_groups_for_query(self, query: str) -> List[str]:
-        qa = ascii_lower(query)
-        groups = ["car", "motorbike", "specialized"]
-        if not self._looks_like_speed_query(qa) or any(term in qa for term in ["tat ca", "toan bo", "phuong tien", "chay xe"]):
-            groups.append("bicycle")
-        return groups
-
-    def _vehicle_label(self, vehicle: str) -> str:
-        return {
-            "car": "ô tô, xe chở hàng bốn bánh có gắn động cơ và các loại xe tương tự ô tô",
-            "motorbike": "mô tô, xe gắn máy và các loại xe tương tự xe mô tô/xe gắn máy",
-            "specialized": "xe máy chuyên dùng",
-            "bicycle": "xe đạp, xe đạp máy và xe thô sơ khác",
-        }.get(vehicle, vehicle)
-
-    def _vehicle_article_hint(self, vehicle: str) -> str:
-        return {
-            "car": "Điều 6 và Điều 13",
-            "motorbike": "Điều 7 và Điều 14",
-            "specialized": "Điều 8 và Điều 15",
-            "bicycle": "Điều 9",
-        }.get(vehicle, "")
-
-    def _looks_like_speed_query(self, qa: str) -> bool:
-        return any(term in qa for term in ["toc do", "qua toc", "vuot toc", "p127", "p.127"])
-
-    def _looks_like_penalty_behavior(self, text: str) -> bool:
-        qa = ascii_lower(text)
-        phrase_terms = [
-            "di vao",
-            "khong doi",
-            "khong chap hanh",
-            "doi mu",
-            "nong do",
-            "su dung",
-            "nhuong duong",
-        ]
-        if any(term in qa for term in phrase_terms):
-            return True
-        return bool(re.search(r"\b(?:di|vuot|dung|do|re|quay|chay|uong)\b", qa))
-
-    def _looks_like_table_query(self, qa: str) -> bool:
-        if any(term in qa for term in ["phu luc", "bieu mau", "v85", "he so", "kich thuoc", "tong so gio", "tong thoi gian dao tao"]):
-            return True
-        has_table_word = bool(re.search(r"\bbang\b", qa)) and not any(
-            term in qa
-            for term in [
-                "bang lai",
-                "bang a1",
-                "bang a2",
-                "bang b",
-                "bang c",
-                "bang d",
-                "bang e",
-                "tuoc bang",
-                "bang gplx",
-                "bang giay phep lai xe",
-            ]
-        )
-        if has_table_word:
-            return True
-        if "toc do toi da" in qa and any(term in qa for term in ["cao toc", "ngoai khu dong dan cu", "trong khu dong dan cu", "bang"]):
-            return True
-        if any(term in qa for term in ["hang gplx", "hang giay phep", "hang xe"]) and any(
-            term in qa for term in ["bang", "phu luc", "tong so gio", "chuong trinh", "so sanh", "danh sach"]
-        ):
-            return True
-        return False
-
-    def _looks_like_procedure_query(self, qa: str) -> bool:
-        return any(
-            term in qa
-            for term in [
-                "thu tuc",
-                "ho so",
-                "cap doi",
-                "cap lai",
-                "sat hach",
-                "thoi han",
-                "nang hang",
-                "dao tao",
-                "hoc vien",
-                "du sat hach",
-                "lai xe an toan",
-                "bao cao",
-                "luu tru",
-                "cap chung chi",
-                "giay phep lai xe qua han",
-                "gplx qua han",
-            ]
-        )
+    _vehicle_scope = staticmethod(vehicle_scope)
+    _vehicle_groups_for_query = staticmethod(vehicle_groups_for_query)
+    _vehicle_label = staticmethod(vehicle_label)
+    _vehicle_article_hint = staticmethod(vehicle_article_hint)
+    _looks_like_speed_query = staticmethod(looks_like_speed_query)
+    _looks_like_penalty_behavior = staticmethod(looks_like_penalty_behavior)
+    _looks_like_table_query = staticmethod(looks_like_table_query_norm)
+    _looks_like_procedure_query = staticmethod(looks_like_procedure_query)
 
     def _facets_from_slots(self, slots: List[Dict[str, Any]]) -> List[str]:
         facets = [str(slot.get("facet") or "general") for slot in slots]
@@ -818,207 +755,17 @@ class AdaptiveQuestionAnalyzer:
                 return facet
         return "general"
 
-    def _looks_like_aggregation(self, qa: str) -> bool:
-        if looks_like_statutory_fine_cap_query(qa):
-            return False
-        if bool(re.search(r"\btop\s*[-_ ]?\s*k\b", qa)) or any(
-            term in qa
-            for term in ["truy xuat", "he thong chi co top", "chi co top", "top k nho", "top-k nho"]
-        ):
-            return False
-        ranking_terms = [
-            "cao nhat",
-            "thap nhat",
-            "nang nhat",
-            "nhe nhat",
-            "lon nhat",
-            "nho nhat",
-            "toi da",
-            "toi thieu",
-            "top",
-            "xep hang",
-            "thong ke",
-            "tong hop",
-            "nhieu nhat",
-            "it nhat",
-            "hay vi pham",
-            "pho bien nhat",
-            "thuong gap",
-        ]
-        target_terms = [
-            "muc phat",
-            "phat tien",
-            "tru diem",
-            "tuoc",
-            "dieu luat",
-            "dieu nao",
-            "hanh vi",
-            "vi pham",
-            "bien bao",
-        ]
-        ranking_query = any(term in qa for term in ranking_terms) and any(term in qa for term in target_terms)
-        catalog_terms = [
-            "cac hanh vi",
-            "nhung hanh vi",
-            "hanh vi nao",
-            "danh sach hanh vi",
-            "toan bo hanh vi",
-            "liet ke hanh vi",
-        ]
-        sanction_terms = [
-            "tuoc",
-            "tru diem",
-            "tich thu",
-            "tam giu",
-            "hinh phat bo sung",
-            "hinh thuc xu phat bo sung",
-        ]
-        catalog_query = any(term in qa for term in catalog_terms) and any(term in qa for term in sanction_terms)
-        return ranking_query or catalog_query
-
-    def _looks_like_source_image(self, qa: str) -> bool:
-        if re.search(r"\banh\b", qa):
-            return True
-        return any(
-            term in qa
-            for term in ["hinh anh", "trang goc", "van ban goc", "can cu goc", "file goc", "scan", "crop"]
-        )
+    _looks_like_aggregation = staticmethod(looks_like_aggregation)
+    _looks_like_source_image = staticmethod(looks_like_source_image)
+    _looks_like_license_points_fact = staticmethod(looks_like_license_points_fact)
+    _looks_like_out_of_scope = staticmethod(looks_like_out_of_scope)
+    _looks_like_document_overview = staticmethod(looks_like_document_overview)
+    _looks_like_legal_detail = staticmethod(looks_like_legal_detail)
 
     def _looks_like_sanction_catalog(self, qa: str) -> bool:
-        catalog_terms = ["cac hanh vi", "nhung hanh vi", "hanh vi nao", "danh sach hanh vi", "toan bo hanh vi"]
-        sanction_terms = ["tuoc", "tru diem", "tich thu", "tam giu", "hinh phat bo sung"]
+        catalog_terms = ("cac hanh vi", "nhung hanh vi", "hanh vi nao", "danh sach hanh vi", "toan bo hanh vi")
+        sanction_terms = ("tuoc", "tru diem", "tich thu", "tam giu", "hinh phat bo sung")
         return any(term in qa for term in catalog_terms) and any(term in qa for term in sanction_terms)
-
-    def _looks_like_license_points_fact(self, qa: str) -> bool:
-        license_terms = ["giay phep lai xe", "gplx", "diem lai xe"]
-        point_terms = ["bao nhieu diem", "so diem", "tong diem", "co may diem"]
-        return any(term in qa for term in license_terms) and any(term in qa for term in point_terms)
-
-    def _looks_like_out_of_scope(self, qa: str) -> bool:
-        traffic_terms = [
-            "giao thong",
-            "duong bo",
-            "xe",
-            "o to",
-            "mo to",
-            "xe may",
-            "bien bao",
-            "den do",
-            "toc do",
-            "gplx",
-            "giay phep lai xe",
-            "nong do con",
-            "tai nan",
-            "nghi dinh 168",
-            "nghi dinh 336",
-            "qcvn",
-            "luat trat tu",
-            "luat duong bo",
-            "thong tu 35",
-            "thong tu 51",
-        ]
-        if any(term in qa for term in traffic_terms):
-            return False
-        unrelated_terms = [
-            "nau an",
-            "nau pho",
-            "mon an",
-            "thoi tiet",
-            "gia vang",
-            "chung khoan",
-            "lap trinh",
-            "python",
-            "javascript",
-            "bong da",
-            "lich thi dau",
-            "du lich",
-            "khach san",
-            "y te",
-            "thuoc",
-            "benh",
-            "hon nhan",
-            "ly hon",
-            "dat dai",
-            "hop dong lao dong",
-        ]
-        if any(term in qa for term in unrelated_terms):
-            return True
-        legalish_terms = ["phat", "xu phat", "vi pham", "quy dinh", "thu tuc", "ho so", "dieu luat"]
-        if any(term in qa for term in legalish_terms):
-            return False
-        if len(qa.split()) <= 3:
-            return False
-        return not any(term in qa for term in ["luat", "nghi dinh", "thong tu", "quy chuan", "can cu"])
-
-    def _looks_like_document_overview(self, qa: str) -> bool:
-        has_document = any(
-            term in qa
-            for term in [
-                "nghi dinh",
-                "nd ",
-                "luat",
-                "thong tu",
-                "qcvn",
-                "168/2024",
-                "168-2024",
-                "336/2025",
-                "336-2025",
-                "35/2024",
-                "36/2024",
-                "51/2024",
-            ]
-        )
-        has_overview = any(
-            term in qa
-            for term in [
-                "bao nhieu dieu",
-                "may dieu",
-                "so dieu",
-                "tong so dieu",
-                "danh sach dieu",
-                "co nhung dieu",
-                "gom nhung dieu",
-                "bao nhieu chuong",
-                "may chuong",
-                "cau truc van ban",
-            ]
-        )
-        return has_document and has_overview
-
-    def _looks_like_legal_detail(self, qa: str) -> bool:
-        if not re.search(r"\bdieu\s+\d+[a-z]?\b", qa):
-            return False
-        has_document = any(
-            term in qa
-            for term in [
-                "nghi dinh",
-                "nd ",
-                "luat",
-                "thong tu",
-                "qcvn",
-                "168/2024",
-                "168-2024",
-                "336/2025",
-                "336-2025",
-                "35/2024",
-                "36/2024",
-                "51/2024",
-            ]
-        )
-        has_detail_word = any(
-            term in qa
-            for term in [
-                "chi tiet",
-                "toan van",
-                "day du",
-                "noi dung",
-                "quy dinh gi",
-                "noi gi",
-                "phan tich dieu",
-                "tom tat dieu",
-            ]
-        )
-        return has_document and (has_detail_word or len(qa.split()) <= 12)
 
     def _safe_int(self, value: Any, default: int) -> int:
         try:

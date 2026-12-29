@@ -1,6 +1,6 @@
+import json
 import logging
 import os
-import pickle
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -11,12 +11,10 @@ from src.rag.record_expander import expand_record, load_processed_records
 from src.rag.embedding_backends import make_embedder
 from src.rag.rag_store_config import DEFAULT_EMBEDDING_MODEL
 
-
 logger = logging.getLogger("HybridLegalVectorStore")
 
 # Versioning for the index to handle schema changes or re-indexing needs
 HYBRID_VECTOR_INDEX_VERSION = "legal_graph_rag_vector_v6_asset_scoped_qcvn_sign_code_guard"
-
 
 def _should_load_embedder(
     *,
@@ -26,7 +24,6 @@ def _should_load_embedder(
     allow_model_download: bool,
 ) -> bool:
     return bool(enable_embeddings and (local_model_path.exists() or force_reindex or allow_model_download))
-
 
 class HybridLegalVectorStore:
     """
@@ -55,7 +52,6 @@ class HybridLegalVectorStore:
         self.index_dir.mkdir(parents=True, exist_ok=True)
         self.embedding_model_name = embedding_model
         
-        # State initialization
         self.embedder = None
         self.dimension = 0
         self.records: List[Dict[str, Any]] = []
@@ -65,7 +61,6 @@ class HybridLegalVectorStore:
         self.index: Any = None
         self.bm25: Optional[BM25Okapi] = None
 
-        # Determine if we should attempt to load or download the embedding model
         enable_embeddings = os.getenv("RAG_ENABLE_EMBEDDINGS", "").lower() in {"1", "true", "yes", "on"}
         allow_model_download = os.getenv("RAG_ALLOW_MODEL_DOWNLOAD", "").lower() in {"1", "true", "yes", "on"}
         local_model_path = Path(embedding_model).expanduser()
@@ -86,7 +81,6 @@ class HybridLegalVectorStore:
         else:
             logger.info("Embedding model loading skipped by configuration.")
 
-        # Main loading/building logic
         if not force_reindex and self._has_compatible_index():
             self.load()
         elif not force_reindex and self._has_loadable_bm25_index():
@@ -104,13 +98,13 @@ class HybridLegalVectorStore:
 
     @property
     def bm25_path(self) -> Path:
-        """Returns the path to the persisted BM25 index."""
-        return self.index_dir / "bm25.pkl"
+        """Returns the path to the persisted JSON-tokenized BM25 corpus."""
+        return self.index_dir / "bm25_tokens.json"
 
     @property
     def metadata_path(self) -> Path:
-        """Returns the path to the persisted metadata (records and documents)."""
-        return self.index_dir / "metadata.pkl"
+        """Returns the path to the persisted JSON metadata (records and documents)."""
+        return self.index_dir / "metadata.json"
 
     def _has_compatible_index(self) -> bool:
         """Verifies if the persisted index matches the current version and model configuration."""
@@ -119,8 +113,8 @@ class HybridLegalVectorStore:
         if self.embedder is not None and not self.faiss_path.exists():
             return False
         try:
-            with self.metadata_path.open("rb") as f:
-                meta = pickle.load(f)
+            with self.metadata_path.open("r", encoding="utf-8") as f:
+                meta = json.load(f)
             return (
                 meta.get("index_version") == HYBRID_VECTOR_INDEX_VERSION
                 and meta.get("embedding_model") == (self.embedding_model_name if self.embedder is not None else "bm25_only")
@@ -133,8 +127,8 @@ class HybridLegalVectorStore:
         if not (self.bm25_path.exists() and self.metadata_path.exists()):
             return False
         try:
-            with self.metadata_path.open("rb") as f:
-                meta = pickle.load(f)
+            with self.metadata_path.open("r", encoding="utf-8") as f:
+                meta = json.load(f)
             return bool(
                 meta.get("index_version") == HYBRID_VECTOR_INDEX_VERSION
                 and meta.get("embedding_model") == "bm25_only"
@@ -154,7 +148,6 @@ class HybridLegalVectorStore:
         for record in raw_records:
             self.records.extend(expand_record(record))
         
-        # Clean up memory immediately
         del raw_records
         import gc
         gc.collect()
@@ -165,7 +158,6 @@ class HybridLegalVectorStore:
 
         logger.info("Building hybrid index for %s legal records.", len(self.records))
         
-        # Build Semantic Index (FAISS)
         if self.embedder is not None:
             import faiss
             batch_size = int(os.getenv("RAG_EMBEDDING_BATCH_SIZE", "32"))
@@ -189,8 +181,8 @@ class HybridLegalVectorStore:
         else:
             self.index = None
 
-        # Build Keyword Index (BM25)
-        self.bm25 = BM25Okapi([tokenize(doc) for doc in self.documents])
+        self._tokenized_corpus = [tokenize(doc) for doc in self.documents]
+        self.bm25 = BM25Okapi(self._tokenized_corpus)
         
         self._build_lookup_maps()
         self.save()
@@ -200,12 +192,10 @@ class HybridLegalVectorStore:
         self.record_by_source_chunk = {}
         self.record_by_ref = {}
         for record in self.records:
-            # ID-based lookup
             source_id = record.get("source_chunk_id")
             if source_id:
                 self.record_by_source_chunk.setdefault(source_id, []).append(record)
             
-            # Legal reference based lookup (Doc, Article, Clause, Point)
             ref = normalized_legal_reference(record)
             key = (
                 ref.get("document") or record.get("doc_name") or "",
@@ -216,16 +206,19 @@ class HybridLegalVectorStore:
             self.record_by_ref.setdefault(key, []).append(record)
 
     def save(self) -> None:
-        """Persists all indices and metadata to disk."""
+        """Persists all indices and metadata to disk using safe JSON serialization."""
         if self.index is not None:
             import faiss
             faiss.write_index(self.index, str(self.faiss_path))
-            
-        with self.bm25_path.open("wb") as f:
-            pickle.dump(self.bm25, f)
-            
-        with self.metadata_path.open("wb") as f:
-            pickle.dump(
+
+        tokenized = getattr(self, "_tokenized_corpus", None)
+        if tokenized is None:
+            tokenized = [tokenize(doc) for doc in self.documents]
+        with self.bm25_path.open("w", encoding="utf-8") as f:
+            json.dump(tokenized, f, ensure_ascii=False)
+
+        with self.metadata_path.open("w", encoding="utf-8") as f:
+            json.dump(
                 {
                     "index_version": HYBRID_VECTOR_INDEX_VERSION,
                     "embedding_model": self.embedding_model_name if self.embedder is not None else "bm25_only",
@@ -233,25 +226,28 @@ class HybridLegalVectorStore:
                     "documents": self.documents,
                 },
                 f,
+                ensure_ascii=False,
             )
 
     def load(self) -> None:
-        """Loads indices and metadata from the index directory."""
+        """Loads indices and metadata from the index directory using safe JSON deserialization."""
         logger.info("Loading hybrid index from %s", self.index_dir)
         if self.embedder is not None and self.faiss_path.exists():
             import faiss
             self.index = faiss.read_index(str(self.faiss_path))
         else:
             self.index = None
-            
-        with self.bm25_path.open("rb") as f:
-            self.bm25 = pickle.load(f)
-            
-        with self.metadata_path.open("rb") as f:
-            meta = pickle.load(f)
-        
+
+        with self.metadata_path.open("r", encoding="utf-8") as f:
+            meta = json.load(f)
+
+        with self.bm25_path.open("r", encoding="utf-8") as f:
+            tokenized = json.load(f)
+
         self.records = meta["records"]
         self.documents = meta["documents"]
+        self._tokenized_corpus = tokenized if isinstance(tokenized, list) else [tokenize(doc) for doc in self.documents]
+        self.bm25 = BM25Okapi(self._tokenized_corpus)
         self._build_lookup_maps()
 
     def search(
@@ -272,58 +268,91 @@ class HybridLegalVectorStore:
         Returns:
             A list of matching records with 'retrieval_score' and 'retrieval_reasons'.
         """
-        # 1. Keyword search (BM25)
         bm25_scores = self.bm25.get_scores(tokenize(query))
         max_bm25 = float(max(bm25_scores)) if len(bm25_scores) else 0.0
 
         scores: Dict[int, float] = {}
         reasons: Dict[int, List[str]] = {}
+        has_semantic = self.embedder is not None and self.index is not None
+        vector_weight = 0.65 if has_semantic else 0.0
+        bm25_weight = 0.35 if has_semantic else 1.0
+        candidate_cap = max(top_k * 4, 60)
 
-        # 2. Semantic search (FAISS)
-        if self.embedder is not None and self.index is not None:
+        if has_semantic:
             query_vec = self.embedder.encode([query], convert_to_numpy=True, normalize_embeddings=True).astype("float32")
-            # Increase initial K to allow for hybrid fusion and filtering
-            faiss_scores, faiss_idx = self.index.search(query_vec, min(max(top_k * 4, 60), len(self.records)))
-            
+            faiss_scores, faiss_idx = self.index.search(query_vec, min(max(top_k * 8, 160), len(self.records)))
+            seen_vec_keys: set = set()
             for rank, idx in enumerate(faiss_idx[0]):
-                if idx == -1: continue
-                # Apply semantic weight
-                scores[idx] = max(scores.get(idx, 0.0), 0.65 * float(faiss_scores[0][rank]))
-                reasons.setdefault(idx, []).append("vector")
+                if idx == -1:
+                    continue
+                rec = self.records[int(idx)]
+                dedupe_key = (rec.get("source_chunk_id") or rec.get("id") or int(idx), rec.get("rag_modality") or "text")
+                if dedupe_key in seen_vec_keys:
+                    continue
+                seen_vec_keys.add(dedupe_key)
+                scores[int(idx)] = max(scores.get(int(idx), 0.0), vector_weight * float(faiss_scores[0][rank]))
+                reasons.setdefault(int(idx), []).append("vector")
+                if len(seen_vec_keys) >= candidate_cap:
+                    break
 
-        # 3. Fuse BM25 results
         if max_bm25 > 0:
             import numpy as np
-            top_bm25_indices = np.argsort(bm25_scores)[::-1][: max(top_k * 4, 60)]
-            for idx in top_bm25_indices:
-                # Normalize BM25 and apply keyword weight (0.35)
-                score = 0.35 * (float(bm25_scores[idx]) / (max_bm25 + 1e-9))
-                scores[int(idx)] = scores.get(int(idx), 0.0) + score
-                reasons.setdefault(int(idx), []).append("bm25")
+            sorted_bm25_indices = np.argsort(bm25_scores)[::-1]
+            seen_bm25_keys: set = set()
+            for raw_idx in sorted_bm25_indices:
+                idx = int(raw_idx)
+                raw_score = float(bm25_scores[idx])
+                if raw_score <= 0.0:
+                    break
+                rec = self.records[idx]
+                dedupe_key = (rec.get("source_chunk_id") or rec.get("id") or idx, rec.get("rag_modality") or "text")
+                if dedupe_key in seen_bm25_keys:
+                    continue
+                seen_bm25_keys.add(dedupe_key)
+                score = bm25_weight * (raw_score / (max_bm25 + 1e-9))
+                scores[idx] = scores.get(idx, 0.0) + score
+                reasons.setdefault(idx, []).append("bm25")
+                if len(seen_bm25_keys) >= candidate_cap:
+                    break
 
-        # 4. Rank and hydrate records
-        ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)[: max(top_k * 3, 100)]
+        ranked = sorted(scores.items(), key=lambda item: item[1], reverse=True)[: max(top_k * 4, 120)]
         results = []
         for idx, score in ranked:
             record = dict(self.records[idx])
+            record["base_retrieval_score"] = score
             record["retrieval_score"] = score
             record["retrieval_reasons"] = sorted(set(reasons.get(idx, [])))
             results.append(record)
 
-        # 5. Apply metadata filters
+        def _cap_per_chunk(items: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
+            capped: List[Dict[str, Any]] = []
+            chunk_counts: Dict[Any, int] = {}
+            seen_mod: set = set()
+            for rec in items:
+                cid = rec.get("source_chunk_id") or rec.get("id") or id(rec)
+                mod = rec.get("rag_modality") or "text"
+                if (cid, mod) in seen_mod or chunk_counts.get(cid, 0) >= 2:
+                    continue
+                seen_mod.add((cid, mod))
+                chunk_counts[cid] = chunk_counts.get(cid, 0) + 1
+                capped.append(rec)
+                if len(capped) >= limit:
+                    break
+            return capped
+
         if not filters:
-            return results[:top_k]
+            return _cap_per_chunk(results, top_k)
 
         filtered = [record for record in results if self._matches_filters(record, filters)]
         strict_filters = os.getenv("RAG_STRICT_FILTERS", "true").lower() in {"1", "true", "yes", "on"}
-        
-        return (filtered if strict_filters else (filtered or results))[:top_k]
+
+        selected = filtered if strict_filters else (filtered or results)
+        return _cap_per_chunk(selected, top_k)
 
     def _matches_filters(self, record: Dict[str, Any], filters: Dict[str, Any]) -> bool:
         """Internal helper to apply metadata constraints to a search result."""
         meta = record.get("rag_metadata") or {}
         
-        # Document filtering
         documents = set(filters.get("documents") or [])
         if filters.get("qcvn") and not documents:
             documents.add("QCVN 41:2024 (Thông tư 51/2024)")
@@ -333,17 +362,14 @@ class HybridLegalVectorStore:
             if doc not in documents:
                 return False
 
-        # Modality filtering (text, table, sign, figure)
         modalities = set(filters.get("modalities") or [])
         if modalities and record.get("rag_modality", "text") not in modalities:
             return False
 
-        # Boolean capability flags
         for key in ["has_sign", "has_table", "has_penalty", "has_procedure"]:
             if filters.get(key) is True and not meta.get(key):
                 return False
 
-        # Implicit QCVN filtering
         if filters.get("qcvn"):
             doc = (record.get("doc_name") or (record.get("legal_reference") or {}).get("document") or "").lower()
             if "qcvn" not in doc and "thông tư 51" not in doc:

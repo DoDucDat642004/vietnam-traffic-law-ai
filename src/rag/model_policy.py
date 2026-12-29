@@ -39,10 +39,8 @@ TASK_DEFAULT_MODELS: dict[str, tuple[str, ...]] = {
     "vision": ALLOWED_VISION_MODELS,
 }
 
-
 def _split_env_models(value: str) -> list[str]:
     return [item.strip() for item in (value or "").split(",") if item.strip()]
-
 
 def _dedupe_allowed(models: Iterable[str], *, vision: bool = False) -> list[str]:
     allowed = set(ALLOWED_VISION_MODELS if vision else ALLOWED_TEXT_MODELS)
@@ -52,7 +50,6 @@ def _dedupe_allowed(models: Iterable[str], *, vision: bool = False) -> list[str]
             out.append(model)
     return out
 
-
 def _task_defaults(task: Optional[str], *, vision: bool) -> list[str]:
     if vision:
         return list(TASK_DEFAULT_MODELS["vision"])
@@ -60,7 +57,6 @@ def _task_defaults(task: Optional[str], *, vision: bool) -> list[str]:
         return list(ALLOWED_TEXT_MODELS)
     key = str(task).strip().lower().replace("-", "_")
     return list(TASK_DEFAULT_MODELS.get(key, ALLOWED_TEXT_MODELS))
-
 
 def model_candidates(*env_names: str, vision: bool = False, task: Optional[str] = None) -> list[str]:
     """Returns allowed models, honoring env preferences only when allowlisted."""
@@ -70,14 +66,8 @@ def model_candidates(*env_names: str, vision: bool = False, task: Optional[str] 
         preferred.extend(_split_env_models(os.getenv(env_name, "")))
     return _dedupe_allowed([*preferred, *defaults], vision=vision)
 
-
 def first_text_model(*env_names: str, task: Optional[str] = None) -> str:
     return model_candidates(*env_names, vision=False, task=task)[0]
-
-
-def first_vision_model(*env_names: str, task: Optional[str] = None) -> str:
-    return model_candidates(*env_names, vision=True, task=task)[0]
-
 
 def generate_content_with_fallback(
     client: Any,
@@ -111,7 +101,6 @@ def generate_content_with_fallback(
     if last_exc is not None:
         raise last_exc
     raise RuntimeError("No allowed model candidates configured.")
-
 
 async def async_generate_content_with_fallback(
     client: Any,

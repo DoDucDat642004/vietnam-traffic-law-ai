@@ -2,6 +2,8 @@ import os
 from dataclasses import dataclass, field
 from dotenv import load_dotenv
 
+from src.rag.rag_environment import _env_bool as _bool_env
+
 load_dotenv(override=False)
 
 DEFAULT_VECTOR_BACKEND = "qdrant"
@@ -10,13 +12,6 @@ DEFAULT_EMBEDDING_BACKEND = "openvino"
 DEFAULT_EMBEDDING_DIMENSION = 768
 DEFAULT_QDRANT_COLLECTION = "legal_traffic_records_vi"
 DEFAULT_OPENVINO_MODEL_DIR = "data/models/openvino/bkai-foundation-models_vietnamese-bi-encoder"
-
-
-def _bool_env(name: str, default: bool = False) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _str_env(name: str, default: str) -> str:

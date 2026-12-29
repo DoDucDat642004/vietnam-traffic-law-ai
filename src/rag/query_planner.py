@@ -20,10 +20,29 @@ from src.rag.legal_utils import (
     normalize_sign_code,
 )
 from src.rag.model_policy import generate_content_with_fallback
+from src.rag.query_classifiers import (
+    focused_slot_query,
+    has_penalty_intent_terms,
+    is_non_driver_penalty_query,
+    looks_like_aggregation,
+    looks_like_definition_query,
+    looks_like_document_overview,
+    looks_like_legal_detail,
+    looks_like_license_points_fact,
+    looks_like_out_of_scope,
+    looks_like_penalty_behavior,
+    looks_like_priority_query,
+    looks_like_procedure_query,
+    looks_like_source_image,
+    looks_like_speed_query,
+    looks_like_table_query_norm,
+    vehicle_article_hint,
+    vehicle_groups_for_query,
+    vehicle_label,
+    vehicle_scope,
+)
 
-# --- Logging Configuration ---
 logger = logging.getLogger("LegalQueryPlanner")
-
 
 class QueryIntent(Enum):
     """Enumerates possible legal question intents."""
@@ -39,7 +58,6 @@ class QueryIntent(Enum):
     LEGAL_DETAIL = "legal_detail"
     AGGREGATION = "aggregation"
     OUT_OF_SCOPE = "out_of_scope"
-
 
 @dataclass
 class QueryPlan:
@@ -75,7 +93,6 @@ class QueryPlan:
             "difficulty_hint": self.difficulty_hint,
             "analysis_notes": self.analysis_notes,
         }
-
 
 class LegalQueryPlanner:
     """
@@ -222,8 +239,8 @@ class LegalQueryPlanner:
                 from google.genai import types
 
                 config = types.GenerateContentConfig(temperature=0.0, max_output_tokens=2048)
-            except Exception:
-                pass
+            except (ImportError, AttributeError):
+                config = None
             response, _model = generate_content_with_fallback(
                 client,
                 contents=[prompt],
@@ -244,14 +261,14 @@ class LegalQueryPlanner:
         try:
             parsed = json.loads(cleaned)
             return parsed if isinstance(parsed, dict) else {}
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
             if not match:
                 return {}
             try:
                 parsed = json.loads(match.group(0))
                 return parsed if isinstance(parsed, dict) else {}
-            except Exception:
+            except (json.JSONDecodeError, TypeError, ValueError):
                 return {}
 
     def _plan_from_ai_payload(self, data: Dict[str, Any], *, fallback: QueryPlan) -> Optional[QueryPlan]:
@@ -300,13 +317,15 @@ class LegalQueryPlanner:
 
     def _has_similar_slot(self, candidate: Dict[str, Any], slots: List[Dict[str, Any]]) -> bool:
         candidate_facet = candidate.get("facet")
-        candidate_terms = set(re.findall(r"\w+", ascii_lower(candidate.get("query") or "")))
+        candidate_focus = focused_slot_query(str(candidate.get("query") or ""))
+        candidate_terms = set(re.findall(r"\w+", ascii_lower(candidate_focus)))
         if not candidate_terms:
             return False
         for slot in slots:
             if slot.get("facet") != candidate_facet:
                 continue
-            slot_terms = set(re.findall(r"\w+", ascii_lower(slot.get("query") or "")))
+            slot_focus = focused_slot_query(str(slot.get("query") or ""))
+            slot_terms = set(re.findall(r"\w+", ascii_lower(slot_focus)))
             if not slot_terms:
                 continue
             overlap = len(candidate_terms & slot_terms) / max(1, min(len(candidate_terms), len(slot_terms)))
@@ -343,8 +362,14 @@ class LegalQueryPlanner:
         facets: List[str] = []
         if not has_sign_code and self._looks_like_out_of_scope(qa):
             return ["out_of_scope"]
-        behavior_hits = self._known_behavior_hits(qa)
-        penalty_behavior_hits = self._known_behavior_hits(qa, facets={"penalty"})
+        explicit_penalty = has_penalty_intent_terms(qa, include_amount=True)
+        sign_action = any(
+            key in qa
+            for key in ["di vao", "vuot", "chay qua", "chay vao", "khong chap hanh", "co tinh"]
+        )
+        pure_sign_lookup = has_sign_code and not explicit_penalty and not sign_action
+        behavior_hits = [] if pure_sign_lookup else self._known_behavior_hits(qa)
+        penalty_behavior_hits = [] if pure_sign_lookup else self._known_behavior_hits(qa, facets={"penalty"})
         statutory_fine_cap = looks_like_statutory_fine_cap_query(qa)
         aggregation_like = self._looks_like_aggregation(qa)
         if aggregation_like:
@@ -371,15 +396,12 @@ class LegalQueryPlanner:
             facets.append("legal_detail")
         if self._looks_like_source_image(qa):
             facets.append("source_image")
-        if any(key in qa for key in ["xe uu tien", "quyen uu tien", "uu tien", "nhuong duong", "cuu thuong", "chua chay", "cong an", "quan su", "doan xe"]):
+        if looks_like_priority_query(qa):
             facets.append("priority")
         scenario_markers = [
             "tinh huong",
             "truong hop",
             "neu",
-            "khi",
-            "dang",
-            "tham gia giao thong",
             "sau do",
             "dong thoi",
             "cung luc",
@@ -390,30 +412,12 @@ class LegalQueryPlanner:
         scenario_like = len(behavior_hits) >= 2 or any(key in qa for key in scenario_markers)
         if scenario_like and not ("sign" in facets and len(behavior_hits) < 2):
             facets.append("scenario")
-        penalty_like = any(
-            key in qa
-            for key in [
-                "phat",
-                "xu phat",
-                "muc phat",
-                "bao nhieu tien",
-                "tru diem",
-                "tuoc",
-                "tam giu",
-                "bi gi",
-                "xu ly",
-                "vi pham",
-            ]
-        ) or penalty_behavior_hits
+        penalty_like = explicit_penalty or penalty_behavior_hits
         if penalty_like and not statutory_fine_cap and not (aggregation_like and not behavior_hits):
             facets.append("penalty")
         if self._looks_like_procedure_query(qa):
             facets.append("procedure")
-        if (
-            statutory_fine_cap
-            or any(key in qa for key in ["la gi", "khai niem", "dinh nghia", "nghia la gi"])
-            or self._looks_like_license_points_fact(qa)
-        ):
+        if statutory_fine_cap or looks_like_definition_query(qa):
             facets.append("definition")
         rule_like = any(
             key in qa
@@ -441,68 +445,70 @@ class LegalQueryPlanner:
                 "tai nan",
             ]
         ) or behavior_hits
-        if rule_like and not self._looks_like_license_points_fact(qa):
+        if (
+            rule_like
+            and not self._looks_like_license_points_fact(qa)
+            and (len(penalty_behavior_hits) < 2 or "underage_license" in behavior_hits)
+        ):
             facets.append("rule")
-        if len(behavior_hits) >= 2 and "source_image" not in facets:
-            facets.append("source_image")
         return list(dict.fromkeys(facets)) or ["general"]
 
     def _rule_subquestions(self, query: str, facets: List[str]) -> List[Dict[str, Any]]:
         templates = {
             "out_of_scope": (
-                "Câu hỏi ngoài phạm vi luật giao thông đường bộ: {query}",
+                "{query}",
                 "Cần từ chối đúng phạm vi thay vì truy xuất nhầm nguồn.",
             ),
             "aggregation": (
-                "Thống kê/tổng hợp dữ liệu pháp lý liên quan đến câu hỏi gốc, giữ nguyên tiêu chí xếp hạng người dùng nêu: {query}",
+                "{query}",
                 "Cần tính toán từ toàn bộ nguồn phù hợp, không để LLM ước lượng.",
             ),
             "sign": (
-                "Xác định biển báo, vạch kẻ hoặc mã biển liên quan; mô tả hình dạng, ý nghĩa và phạm vi áp dụng trong câu hỏi: {query}",
+                "{query}",
                 "Cần hiểu đúng tín hiệu/biển báo trước khi kết luận.",
             ),
             "rule": (
-                "Tra cứu quy tắc pháp lý, điều kiện áp dụng và hành vi cần đánh giá trong câu hỏi: {query}",
+                "{query}",
                 "Cần xác định quy định nền trước khi trả lời.",
             ),
             "penalty": (
-                "Tra cứu mức phạt tiền, trừ điểm giấy phép lái xe, tước giấy phép và biện pháp bổ sung cho hành vi trong câu hỏi: {query}",
+                "{query}",
                 "Cần căn cứ xử phạt tương ứng với hành vi.",
             ),
             "procedure": (
-                "Tra cứu thủ tục, hồ sơ, thời hạn và cơ quan xử lý liên quan đến câu hỏi: {query}",
+                "{query}",
                 "Cần căn cứ thủ tục hành chính.",
             ),
             "table": (
-                "Tra cứu bảng, phụ lục, thông số kỹ thuật hoặc dòng dữ liệu liên quan đến câu hỏi: {query}",
+                "{query}",
                 "Cần dữ liệu dạng bảng/phụ lục.",
             ),
             "definition": (
-                "Tra cứu định nghĩa, khái niệm và phạm vi hiểu đúng của thuật ngữ trong câu hỏi: {query}",
+                "{query}",
                 "Cần căn cứ định nghĩa.",
             ),
             "priority": (
-                "Tra cứu quy định về quyền ưu tiên, xe ưu tiên, thứ tự nhường đường và điều kiện áp dụng trong câu hỏi: {query}",
+                "{query}",
                 "Cần xác định trường hợp ưu tiên trước khi kết luận.",
             ),
             "scenario": (
-                "Tra cứu căn cứ xử lý tình huống thực tế nhiều bước, gồm chủ thể, hành vi, thời điểm và điều kiện trong câu hỏi: {query}",
+                "{query}",
                 "Cần bóc tách diễn biến thực tế để đối chiếu từng căn cứ.",
             ),
             "source_image": (
-                "Tìm ảnh trang gốc, hình, bảng hoặc phụ lục trong văn bản làm căn cứ trực quan cho câu hỏi: {query}",
+                "Tìm ảnh trang gốc, hình, bảng hoặc phụ lục cho câu hỏi: {query}",
                 "Người dùng cần căn cứ hình ảnh từ văn bản gốc.",
             ),
             "document_overview": (
-                "Tra cứu cấu trúc văn bản, số điều, danh sách điều/chương và tiêu đề điều trong câu hỏi: {query}",
+                "{query}",
                 "Cần trả lời bằng thống kê cấu trúc văn bản, không chỉ tìm đoạn ngữ nghĩa.",
             ),
             "legal_detail": (
-                "Gom đầy đủ nội dung điều/khoản/điểm được hỏi, bao gồm tiêu đề, khoản, điểm, mức tiền, ngưỡng và hình thức bổ sung nếu có trong câu hỏi: {query}",
+                "{query}",
                 "Cần lấy toàn bộ cấu trúc điều luật thay vì vài đoạn rời.",
             ),
             "general": (
-                "Tra cứu căn cứ pháp luật trực tiếp để trả lời câu hỏi: {query}",
+                "{query}",
                 "Truy vấn tổng hợp.",
             ),
         }
@@ -584,11 +590,13 @@ class LegalQueryPlanner:
             )
         return slots[:8]
 
+    _is_non_driver_penalty_query = staticmethod(is_non_driver_penalty_query)
+
     def _ambiguous_vehicle_penalty_subquestions(self, query: str, *, start_priority: int) -> List[Dict[str, Any]]:
         qa = ascii_lower(query)
-        if self._vehicle_scope(query):
+        if self._vehicle_scope(query) or self._is_non_driver_penalty_query(qa):
             return []
-        if not any(term in qa for term in ["phat", "xu phat", "muc phat", "bi gi", "xu ly", "vi pham"]):
+        if not has_penalty_intent_terms(qa):
             return []
         if not any(term in qa for term in ["xe", "phuong tien", "chay", "toc do", "bien", "p127", "p.127", "tat ca", "toan bo"]):
             return []
@@ -598,22 +606,12 @@ class LegalQueryPlanner:
         for vehicle in self._vehicle_groups_for_query(query):
             label = self._vehicle_label(vehicle)
             article_hint = self._vehicle_article_hint(vehicle)
-            if speed_query:
-                subquery = (
-                    f"Tra cứu đầy đủ mọi mức xử phạt chạy quá tốc độ/P.127 cho {label} "
-                    f"theo {article_hint} Nghị định 168/2024/NĐ-CP: mốc km/h, điểm/khoản, "
-                    "phạt tiền bằng số, trừ điểm, tước GPLX/tạm giữ nếu có. "
-                    f"Câu hỏi gốc: {query}"
-                )
-                reason = "Câu hỏi tốc độ chưa nêu loại phương tiện nên phải tách riêng từng nhóm xe."
-            else:
-                subquery = (
-                    f"Tra cứu khả năng xử phạt cho {label} theo {article_hint} Nghị định 168/2024/NĐ-CP. "
-                    "Nếu câu hỏi gốc mơ hồ, liệt kê toàn bộ hành vi liên quan tìm thấy cùng mức tiền, "
-                    "trừ điểm, tước GPLX/tạm giữ nếu có. "
-                    f"Câu hỏi gốc: {query}"
-                )
-                reason = "Câu hỏi xử phạt chưa nêu loại phương tiện nên phải bao phủ từng nhóm xe."
+            subquery = f"{query} ({label}, {article_hint})"
+            reason = (
+                "Câu hỏi tốc độ chưa nêu loại phương tiện nên phải tách riêng từng nhóm xe."
+                if speed_query
+                else "Câu hỏi xử phạt chưa nêu loại phương tiện nên phải bao phủ từng nhóm xe."
+            )
             slots.append({
                 "facet": "penalty",
                 "query": subquery,
@@ -623,107 +621,17 @@ class LegalQueryPlanner:
             })
         return slots[:6]
 
-    def _vehicle_scope(self, query: str) -> str:
-        qa = ascii_lower(query)
-        if "may chuyen dung" in qa:
-            return "specialized"
-        if any(term in qa for term in ["xe may", "mo to", "gan may"]):
-            return "motorbike"
-        if any(term in qa for term in ["o to", "xe hoi", "xe con", "xe tai", "xe khach"]):
-            return "car"
-        if "xe dap" in qa or "tho so" in qa:
-            return "bicycle"
-        return ""
-
-    def _looks_like_speed_query(self, qa: str) -> bool:
-        return any(term in qa for term in ["toc do", "qua toc", "p127", "p.127"])
-
-    def _looks_like_table_query(self, qa: str) -> bool:
-        table_terms = [
-            "phu luc",
-            "bieu mau",
-            "v85",
-            "he so",
-            "kich thuoc",
-            "tong so gio",
-            "tong thoi gian dao tao",
-            "chuong trinh dao tao",
-        ]
-        if any(term in qa for term in table_terms):
-            return True
-        has_table_word = bool(re.search(r"\bbang\b", qa)) and not any(
-            term in qa
-            for term in [
-                "bang lai",
-                "bang a1",
-                "bang a2",
-                "bang b",
-                "bang c",
-                "bang d",
-                "bang e",
-                "tuoc bang",
-                "bang gplx",
-                "bang giay phep lai xe",
-            ]
-        )
-        if has_table_word:
-            return True
-        if "toc do toi da" in qa and any(term in qa for term in ["cao toc", "ngoai khu dong dan cu", "trong khu dong dan cu", "bang"]):
-            return True
-        if any(term in qa for term in ["hang gplx", "hang giay phep", "hang xe"]) and any(
-            term in qa for term in ["bang", "phu luc", "tong so gio", "chuong trinh", "so sanh", "danh sach"]
-        ):
-            return True
-        return False
-
-    def _looks_like_procedure_query(self, qa: str) -> bool:
-        return any(
-            key in qa
-            for key in [
-                "thu tuc",
-                "ho so",
-                "cap doi",
-                "cap lai",
-                "sat hach",
-                "dang ky",
-                "thoi han",
-                "nang hang",
-                "dao tao",
-                "hoc vien",
-                "du sat hach",
-                "lai xe an toan",
-                "bao cao",
-                "luu tru",
-                "cap chung chi",
-                "giay phep lai xe qua han",
-                "gplx qua han",
-            ]
-        )
-
-    def _vehicle_groups_for_query(self, query: str) -> List[str]:
-        qa = ascii_lower(query)
-        groups = ["car", "motorbike", "specialized"]
-        if not self._looks_like_speed_query(qa) or any(term in qa for term in ["tat ca", "toan bo", "phuong tien", "chay xe"]):
-            groups.append("bicycle")
-        return groups
-
-    def _vehicle_label(self, vehicle: str) -> str:
-        return {
-            "car": "ô tô, xe chở hàng bốn bánh có gắn động cơ và các loại xe tương tự ô tô",
-            "motorbike": "mô tô, xe gắn máy và các loại xe tương tự xe mô tô/xe gắn máy",
-            "specialized": "xe máy chuyên dùng",
-            "bicycle": "xe đạp, xe đạp máy và xe thô sơ khác",
-        }.get(vehicle, vehicle)
-
-    def _vehicle_article_hint(self, vehicle: str) -> str:
-        return {
-            "car": "Điều 6 và Điều 13",
-            "motorbike": "Điều 7 và Điều 14",
-            "specialized": "Điều 8 và Điều 15",
-            "bicycle": "Điều 9",
-        }.get(vehicle, "")
+    _vehicle_scope = staticmethod(vehicle_scope)
+    _looks_like_speed_query = staticmethod(looks_like_speed_query)
+    _looks_like_table_query = staticmethod(looks_like_table_query_norm)
+    _looks_like_procedure_query = staticmethod(looks_like_procedure_query)
+    _vehicle_groups_for_query = staticmethod(vehicle_groups_for_query)
+    _vehicle_label = staticmethod(vehicle_label)
+    _vehicle_article_hint = staticmethod(vehicle_article_hint)
 
     def _known_behavior_hits(self, qa: str, *, facets: Optional[set[str]] = None) -> List[str]:
+        if self._is_non_driver_penalty_query(qa):
+            return []
         hits = []
         for code, terms, _description, _facet in self._known_behavior_patterns():
             if facets is not None and _facet not in facets:
@@ -734,28 +642,25 @@ class LegalQueryPlanner:
 
     def _known_behavior_subquestions(self, query: str, *, start_priority: int) -> List[Dict[str, Any]]:
         qa = ascii_lower(query)
+        if self._is_non_driver_penalty_query(qa):
+            return []
+        matched = [
+            (code, description, facet)
+            for code, terms, description, facet in self._known_behavior_patterns()
+            if any(term in qa for term in terms)
+        ]
+        if len(matched) < 2:
+            return []
         slots: List[Dict[str, Any]] = []
-        for code, terms, description, facet in self._known_behavior_patterns():
-            if not any(term in qa for term in terms):
-                continue
+        for code, description, facet in matched:
             if facet == "rule":
-                subquery = (
-                    "Tra cứu điều kiện pháp lý và căn cứ áp dụng cho riêng vấn đề: "
-                    f"{description}. Ngữ cảnh câu hỏi gốc: {query}"
-                )
+                subquery = f"Riêng vấn đề: {description}. Ngữ cảnh: {query}"
                 reason = "Tách riêng điều kiện nền để không trộn với phần xử phạt."
             elif code == "accident":
-                subquery = (
-                    "Tra cứu trách nhiệm, mức xử phạt tăng nặng và nghĩa vụ khi gây tai nạn giao thông "
-                    f"cho riêng vấn đề: {description}. Ngữ cảnh câu hỏi gốc: {query}"
-                )
+                subquery = f"Riêng hành vi: {description}. Ngữ cảnh: {query}"
                 reason = "Tách riêng hậu quả tai nạn vì có thể kéo theo trách nhiệm hành chính, dân sự hoặc hình sự."
             else:
-                subquery = (
-                    "Tra cứu mức phạt tiền, trừ điểm giấy phép lái xe, tước giấy phép và biện pháp bổ sung "
-                    f"theo Nghị định 168/2024/NĐ-CP cho riêng hành vi: {description}. "
-                    f"Ngữ cảnh câu hỏi gốc: {query}"
-                )
+                subquery = f"Riêng hành vi: {description}. Ngữ cảnh: {query}"
                 reason = "Tách riêng từng hành vi để không bỏ sót hoặc cộng sai mức xử phạt."
             slots.append(
                 {
@@ -772,14 +677,26 @@ class LegalQueryPlanner:
         return [
             (
                 "underage_license",
-                ["chua du tuoi", "khong du tuoi", "chua du 18", "duoi 18", "17 tuoi", "nguoi 17", "phan khoi lon", "gplx hang a", "giay phep lai xe hang a"],
-                "độ tuổi, điều kiện giấy phép lái xe hạng A và xe mô tô/xe gắn máy phân khối lớn",
+                ["chua du tuoi", "khong du tuoi", "chua du 18", "duoi 18", "duoi 16", "14 tuoi", "15 tuoi", "16 tuoi", "17 tuoi", "nguoi 17", "phan khoi lon", "gplx hang a", "giay phep lai xe hang a"],
+                "độ tuổi của người lái xe, điều kiện giấy phép lái xe và điều khiển phương tiện",
                 "rule",
             ),
             (
+                "underage_penalty",
+                ["chua du tuoi", "khong du tuoi", "chua du 18", "duoi 18", "duoi 16", "14 tuoi", "15 tuoi", "16 tuoi", "17 tuoi", "nguoi 17"],
+                "người chưa đủ tuổi điều khiển xe mô tô, xe gắn máy hoặc xe ô tô tham gia giao thông",
+                "penalty",
+            ),
+            (
                 "red_light",
-                ["vuot den do", "khong chap hanh tin hieu den", "den tin hieu giao thong"],
+                ["vuot den do", "khong chap hanh tin hieu den", "den tin hieu giao thong", "den do"],
                 "vượt đèn đỏ hoặc không chấp hành tín hiệu đèn giao thông",
+                "penalty",
+            ),
+            (
+                "alcohol_refuse",
+                ["khong chap hanh yeu cau kiem tra", "tu choi kiem tra nong do con", "khong thoi nong do con"],
+                "không chấp hành yêu cầu kiểm tra về nồng độ cồn của người thi hành công vụ",
                 "penalty",
             ),
             (
@@ -792,6 +709,18 @@ class LegalQueryPlanner:
                 "helmet",
                 ["khong doi mu", "mu bao hiem"],
                 "không đội mũ bảo hiểm khi tham gia giao thông bằng xe mô tô/xe máy",
+                "penalty",
+            ),
+            (
+                "seatbelt",
+                ["day an toan", "that day an toan", "khong that day"],
+                "không thắt dây đai an toàn khi điều khiển xe ô tô",
+                "penalty",
+            ),
+            (
+                "owner_handover",
+                ["giao xe", "chu xe giao", "de nguoi khong du dieu kien", "chu phuong tien giao", "dung ten xe", "phat lay"],
+                "chủ phương tiện giao xe hoặc để người không đủ điều kiện điều khiển xe tham gia giao thông",
                 "penalty",
             ),
             (
@@ -808,8 +737,8 @@ class LegalQueryPlanner:
             ),
             (
                 "phone",
-                ["dien thoai", "thiet bi am thanh", "dung tay cam va su dung dien thoai"],
-                "sử dụng điện thoại hoặc thiết bị âm thanh khi điều khiển phương tiện",
+                ["dung tay cam", "su dung dien thoai", "nghe dien thoai", "goi dien thoai", "bam dien thoai", "xem dien thoai", "cam dien thoai", "thiet bi am thanh", "tai nghe"],
+                "dùng tay cầm và sử dụng điện thoại khi đang điều khiển phương tiện",
                 "penalty",
             ),
             (
@@ -820,7 +749,7 @@ class LegalQueryPlanner:
             ),
             (
                 "three_passengers",
-                ["cho theo tu 03", "cho theo 03", "cho 3 nguoi", "cho ba nguoi"],
+                ["cho theo tu 03", "cho theo 03", "cho theo 3 nguoi", "cho theo ba nguoi", "cho 3 nguoi", "cho ba nguoi"],
                 "chở theo từ 03 người trở lên trên xe mô tô, xe gắn máy",
                 "penalty",
             ),
@@ -832,20 +761,7 @@ class LegalQueryPlanner:
             ),
         ]
 
-    def _looks_like_penalty_behavior(self, text: str) -> bool:
-        qa = ascii_lower(text)
-        phrase_terms = [
-            "di vao",
-            "khong doi",
-            "khong chap hanh",
-            "doi mu",
-            "nong do",
-            "su dung",
-            "nhuong duong",
-        ]
-        if any(term in qa for term in phrase_terms):
-            return True
-        return bool(re.search(r"\b(?:di|vuot|dung|do|re|quay|chay|uong)\b", qa))
+    _looks_like_penalty_behavior = staticmethod(looks_like_penalty_behavior)
 
     def _primary_intent(self, facets: List[str]) -> QueryIntent:
         for facet in ["out_of_scope", "document_overview", "legal_detail", "aggregation", "penalty", "priority", "scenario", "definition", "procedure", "sign", "table"]:
@@ -899,203 +815,12 @@ class LegalQueryPlanner:
             "out_of_scope",
         }
 
-    def _looks_like_aggregation(self, qa: str) -> bool:
-        if looks_like_statutory_fine_cap_query(qa):
-            return False
-        if bool(re.search(r"\btop\s*[-_ ]?\s*k\b", qa)) or any(
-            term in qa
-            for term in ["truy xuat", "he thong chi co top", "chi co top", "top k nho", "top-k nho"]
-        ):
-            return False
-        ranking_terms = [
-            "cao nhat",
-            "thap nhat",
-            "nang nhat",
-            "nhe nhat",
-            "lon nhat",
-            "nho nhat",
-            "toi da",
-            "toi thieu",
-            "top",
-            "xep hang",
-            "thong ke",
-            "tong hop",
-            "nhieu nhat",
-            "it nhat",
-            "hay vi pham",
-            "pho bien nhat",
-            "thuong gap",
-        ]
-        target_terms = [
-            "muc phat",
-            "phat tien",
-            "tru diem",
-            "tuoc",
-            "dieu luat",
-            "dieu nao",
-            "hanh vi",
-            "vi pham",
-            "bien bao",
-        ]
-        ranking_query = any(term in qa for term in ranking_terms) and any(term in qa for term in target_terms)
-        catalog_terms = [
-            "cac hanh vi",
-            "nhung hanh vi",
-            "hanh vi nao",
-            "danh sach hanh vi",
-            "toan bo hanh vi",
-            "liet ke hanh vi",
-        ]
-        sanction_terms = [
-            "tuoc",
-            "tru diem",
-            "tich thu",
-            "tam giu",
-            "hinh phat bo sung",
-            "hinh thuc xu phat bo sung",
-        ]
-        catalog_query = any(term in qa for term in catalog_terms) and any(term in qa for term in sanction_terms)
-        return ranking_query or catalog_query
-
-    def _looks_like_source_image(self, qa: str) -> bool:
-        if re.search(r"\banh\b", qa):
-            return True
-        return any(
-            term in qa
-            for term in ["hinh anh", "trang goc", "van ban goc", "can cu goc", "file goc", "scan", "crop"]
-        )
-
-    def _looks_like_license_points_fact(self, qa: str) -> bool:
-        license_terms = ["giay phep lai xe", "gplx", "diem lai xe"]
-        point_terms = ["bao nhieu diem", "so diem", "tong diem", "co may diem"]
-        return any(term in qa for term in license_terms) and any(term in qa for term in point_terms)
-
-    def _looks_like_out_of_scope(self, qa: str) -> bool:
-        traffic_terms = [
-            "giao thong",
-            "duong bo",
-            "xe",
-            "o to",
-            "mo to",
-            "xe may",
-            "bien bao",
-            "den do",
-            "toc do",
-            "gplx",
-            "giay phep lai xe",
-            "nong do con",
-            "tai nan",
-            "nghi dinh 168",
-            "nghi dinh 336",
-            "qcvn",
-            "luat trat tu",
-            "luat duong bo",
-            "thong tu 35",
-            "thong tu 51",
-        ]
-        if any(term in qa for term in traffic_terms):
-            return False
-        unrelated_terms = [
-            "nau an",
-            "nau pho",
-            "mon an",
-            "thoi tiet",
-            "gia vang",
-            "chung khoan",
-            "lap trinh",
-            "python",
-            "javascript",
-            "bong da",
-            "lich thi dau",
-            "du lich",
-            "khach san",
-            "y te",
-            "thuoc",
-            "benh",
-            "hon nhan",
-            "ly hon",
-            "dat dai",
-            "hop dong lao dong",
-        ]
-        if any(term in qa for term in unrelated_terms):
-            return True
-        legalish_terms = ["phat", "xu phat", "vi pham", "quy dinh", "thu tuc", "ho so", "dieu luat"]
-        if any(term in qa for term in legalish_terms):
-            return False
-        if len(qa.split()) <= 3:
-            return False
-        return not any(term in qa for term in ["luat", "nghi dinh", "thong tu", "quy chuan", "can cu"])
-
-    def _looks_like_document_overview(self, qa: str) -> bool:
-        has_document = any(
-            term in qa
-            for term in [
-                "nghi dinh",
-                "nd ",
-                "luat",
-                "thong tu",
-                "qcvn",
-                "168/2024",
-                "168-2024",
-                "336/2025",
-                "336-2025",
-                "35/2024",
-                "36/2024",
-                "51/2024",
-            ]
-        )
-        has_overview = any(
-            term in qa
-            for term in [
-                "bao nhieu dieu",
-                "may dieu",
-                "so dieu",
-                "tong so dieu",
-                "danh sach dieu",
-                "co nhung dieu",
-                "gom nhung dieu",
-                "bao nhieu chuong",
-                "may chuong",
-                "cau truc van ban",
-            ]
-        )
-        return has_document and has_overview
-
-    def _looks_like_legal_detail(self, qa: str) -> bool:
-        has_article = bool(re.search(r"\bdieu\s+\d+[a-z]?\b", qa))
-        if not has_article:
-            return False
-        has_document = any(
-            term in qa
-            for term in [
-                "nghi dinh",
-                "nd ",
-                "luat",
-                "thong tu",
-                "qcvn",
-                "168/2024",
-                "168-2024",
-                "336/2025",
-                "336-2025",
-                "35/2024",
-                "36/2024",
-                "51/2024",
-            ]
-        )
-        has_detail_word = any(
-            term in qa
-            for term in [
-                "chi tiet",
-                "toan van",
-                "day du",
-                "noi dung",
-                "quy dinh gi",
-                "noi gi",
-                "phan tich dieu",
-                "tom tat dieu",
-            ]
-        )
-        return has_document and (has_detail_word or len(qa.split()) <= 12)
+    _looks_like_aggregation = staticmethod(looks_like_aggregation)
+    _looks_like_source_image = staticmethod(looks_like_source_image)
+    _looks_like_license_points_fact = staticmethod(looks_like_license_points_fact)
+    _looks_like_out_of_scope = staticmethod(looks_like_out_of_scope)
+    _looks_like_document_overview = staticmethod(looks_like_document_overview)
+    _looks_like_legal_detail = staticmethod(looks_like_legal_detail)
 
     def _intent_from_value(self, value: Any) -> Optional[QueryIntent]:
         raw = ascii_lower(str(value or "")).replace(" ", "_")

@@ -2,16 +2,9 @@
 
 from __future__ import annotations
 
-import re
-import unicodedata
 from typing import Any
 
-
-def _ascii_lower(value: str) -> str:
-    normalized = unicodedata.normalize("NFD", value or "")
-    without_marks = "".join(ch for ch in normalized if unicodedata.category(ch) != "Mn")
-    without_marks = without_marks.replace("đ", "d").replace("Đ", "D")
-    return re.sub(r"\s+", " ", without_marks.lower()).strip()
+from src.rag.legal_utils import ascii_lower as _ascii_lower
 
 
 DOCUMENT_SOURCES: list[dict[str, Any]] = [

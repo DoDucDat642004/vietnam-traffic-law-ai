@@ -6,16 +6,11 @@ from typing import Sequence
 
 import numpy as np
 
+from src.rag.rag_environment import _env_bool as _bool_env, _looks_like_lfs_pointer
+
 logger = logging.getLogger("RerankerBackends")
 
 DEFAULT_RERANKER_MODEL = "BAAI/bge-reranker-v2-m3"
-
-
-def _bool_env(name: str, default: bool = False) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _model_dir(model_name: str) -> Path:
@@ -24,15 +19,6 @@ def _model_dir(model_name: str) -> Path:
     if not model_dir.is_absolute():
         model_dir = Path(__file__).resolve().parents[2] / model_dir
     return model_dir
-
-
-def _looks_like_lfs_pointer(path: Path) -> bool:
-    try:
-        if not path.is_file() or path.stat().st_size > 2048:
-            return False
-        return path.read_text(encoding="utf-8", errors="ignore").startswith("version https://git-lfs.github.com/spec/v1")
-    except OSError:
-        return False
 
 
 def _validate_model_dir(model_dir: Path) -> None:

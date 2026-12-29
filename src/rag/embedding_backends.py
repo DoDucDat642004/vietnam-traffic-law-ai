@@ -2,15 +2,16 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import Any, List, Optional, Union, Protocol
+from typing import Any, List, Union, Protocol
 
 import numpy as np
+
+from src.rag.rag_environment import _env_bool as _bool_env, _looks_like_lfs_pointer
 
 logger = logging.getLogger("EmbeddingBackends")
 
 DEFAULT_EMBEDDING_MODEL = "bkai-foundation-models/vietnamese-bi-encoder"
 DEFAULT_EMBEDDING_BACKEND = "openvino"
-
 
 class Embedder(Protocol):
     """Protocol defining the interface for all embedding backends."""
@@ -32,15 +33,6 @@ class Embedder(Protocol):
         """Encodes a list of texts into embeddings."""
         ...
 
-
-def _bool_env(name: str, default: bool = False) -> bool:
-    """Reads a boolean environment variable."""
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "on"}
-
-
 def _model_cache_dir(model_name: str) -> Path:
     """Generates a cache directory path for a given model name."""
     slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", model_name).strip("_")
@@ -49,16 +41,6 @@ def _model_cache_dir(model_name: str) -> Path:
         project_root = Path(__file__).resolve().parents[2]
         model_dir = project_root / model_dir
     return model_dir
-
-
-def _looks_like_lfs_pointer(path: Path) -> bool:
-    try:
-        if not path.is_file() or path.stat().st_size > 2048:
-            return False
-        return path.read_text(encoding="utf-8", errors="ignore").startswith("version https://git-lfs.github.com/spec/v1")
-    except OSError:
-        return False
-
 
 def _validate_local_model_dir(model_dir: Path) -> None:
     required_files = [
@@ -82,12 +64,10 @@ def _validate_local_model_dir(model_dir: Path) -> None:
             "Run `git lfs pull` during deployment or push the LFS objects to the Space."
         )
 
-
 def _normalize_embeddings(vectors: np.ndarray) -> np.ndarray:
     """Normalizes an array of vectors to unit length."""
     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
     return vectors / np.clip(norms, 1e-12, None)
-
 
 class SentenceTransformerEmbedder:
     """
@@ -106,7 +86,6 @@ class SentenceTransformerEmbedder:
 
         allow_model_download = _bool_env("RAG_ALLOW_MODEL_DOWNLOAD", False)
         if not allow_model_download:
-            # Enforce offline mode if downloads are restricted
             os.environ.setdefault("HF_HUB_OFFLINE", "1")
             os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
@@ -206,7 +185,6 @@ class SentenceTransformerEmbedder:
             normalize_embeddings=normalize_embeddings,
         )
         return np.asarray(vectors, dtype="float32")
-
 
 class OpenVINOEmbedder:
     """
@@ -376,7 +354,6 @@ class OpenVINOEmbedder:
             if hidden is None:
                 hidden = outputs[0] if isinstance(outputs, (tuple, list)) else outputs["last_hidden_state"]
             
-            # Perform mean pooling using the attention mask
             hidden = np.asarray(hidden, dtype="float32")
             mask = np.asarray(encoded["attention_mask"], dtype="float32")[..., None]
             pooled = (hidden * mask).sum(axis=1) / np.clip(mask.sum(axis=1), 1e-12, None)
@@ -387,7 +364,6 @@ class OpenVINOEmbedder:
             vectors = _normalize_embeddings(vectors).astype("float32")
         
         return vectors if convert_to_numpy else vectors.tolist()
-
 
 def make_embedder(model_name: str) -> Embedder:
     """
@@ -413,12 +389,10 @@ def make_embedder(model_name: str) -> Embedder:
             except Exception as exc:
                 logger.warning("Failed to load OpenVINO backend, falling back: %s", exc)
         
-        # Check if user explicitly asked for export
         if _bool_env("RAG_OPENVINO_EXPORT", False):
             return OpenVINOEmbedder(model_name)
             
         logger.info("OpenVINO model not available locally; using SentenceTransformers.")
         return SentenceTransformerEmbedder(model_name)
 
-    # Default fallback
     return SentenceTransformerEmbedder(model_name)
