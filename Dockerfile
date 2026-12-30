@@ -135,7 +135,7 @@ RUN set -eux; \
       echo "Required LFS data missing or unresolved; fetching data, graph, and OpenVINO model artifacts from GitHub LFS"; \
       git lfs install --skip-repo; \
       tmp_dir="$(mktemp -d)"; \
-      GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --filter=blob:none --sparse https://github.com/DoDucDat642004/Legal-QA-Traffic-Laws.git "$tmp_dir"; \
+      GIT_LFS_SKIP_SMUDGE=1 git clone --depth 1 --filter=blob:none --sparse https://github.com/DoDucDat642004/vietnam-traffic-law-ai.git "$tmp_dir"; \
       git -C "$tmp_dir" sparse-checkout set \
         data/processed \
         data/graph \

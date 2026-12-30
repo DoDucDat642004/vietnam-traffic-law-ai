@@ -158,6 +158,8 @@ For an Intel Core i9 / 16 GB RAM machine, keep `RAG_PROFILE=balanced`, OpenVINO 
 
 ```bash
 docker build -t traffic-law-ai .
+# Optional offline regression, OpenVINO and service health checks
+bash scripts/check_docker_image.sh traffic-law-ai
 docker run --rm -p 7860:7860 --env-file .env traffic-law-ai
 ```
 
