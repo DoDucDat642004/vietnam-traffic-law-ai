@@ -176,8 +176,8 @@ class BaseParser:
                     data = json.loads(json_str)
                     sanitize_llm_json(data)
                     json_str = json.dumps(data, ensure_ascii=False)
-                except Exception:
-                    pass
+                except (json.JSONDecodeError, TypeError, ValueError) as sanitize_err:
+                    logger.debug("Skipping JSON pre-sanitization fallback: %s", sanitize_err)
 
                 return schema.model_validate_json(json_str)
             except Exception as e:

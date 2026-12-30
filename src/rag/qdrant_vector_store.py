@@ -258,7 +258,7 @@ class QdrantLegalVectorStore:
         try:
             info = self.client.get_collection(self.config.qdrant_collection)
             return int(info.points_count or 0)
-        except Exception:
+        except (OSError, RuntimeError, AttributeError, TypeError, ValueError):
             return 0
 
     def _collection_vector_size(self) -> int:
@@ -272,7 +272,7 @@ class QdrantLegalVectorStore:
             if isinstance(vectors, dict):
                 return int(vectors.get("size") or 0)
             return int(getattr(vectors, "size", 0) or 0)
-        except Exception:
+        except (OSError, RuntimeError, AttributeError, KeyError, TypeError, ValueError):
             return 0
 
     def _collection_index_matches(self) -> bool:
@@ -283,7 +283,7 @@ class QdrantLegalVectorStore:
                 with_payload=True,
                 with_vectors=False,
             )
-        except Exception:
+        except (OSError, RuntimeError, AttributeError, TypeError, ValueError):
             return False
         if not points:
             return True

@@ -211,8 +211,8 @@ def _llm_prepare(client: Any, current_query: str, history_items: Sequence[Dict[s
         from google.genai import types
 
         config = types.GenerateContentConfig(temperature=0.0, max_output_tokens=1400)
-    except Exception:
-        pass
+    except (ImportError, AttributeError, TypeError, ValueError):
+        config = None
     response, _model = generate_content_with_fallback(
         client,
         contents=[prompt],
@@ -396,7 +396,7 @@ def _parse_json_object(text: str) -> Dict[str, Any]:
         try:
             parsed = json.loads(match.group(0))
             return parsed if isinstance(parsed, dict) else {}
-        except Exception:
+        except (json.JSONDecodeError, TypeError, ValueError):
             return {}
 
 

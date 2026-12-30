@@ -119,7 +119,7 @@ class HybridLegalVectorStore:
                 meta.get("index_version") == HYBRID_VECTOR_INDEX_VERSION
                 and meta.get("embedding_model") == (self.embedding_model_name if self.embedder is not None else "bm25_only")
             )
-        except Exception:
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
             return False
 
     def _has_loadable_bm25_index(self) -> bool:
@@ -135,7 +135,7 @@ class HybridLegalVectorStore:
                 and meta.get("records")
                 and meta.get("documents")
             )
-        except Exception:
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
             return False
 
     def build(self) -> None:

@@ -30,6 +30,12 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Run Ruff and anti-slop static gates
+        run: |
+          python -m pip install ruff
+          ruff check --select F401,F811,F821,S110 api frontend scripts src tests
+          python scripts/anti_slop_gate.py .
+
       - name: Compile Python sources
         run: find api frontend scripts src tests -name '*.py' -print0 | xargs -0 python -m py_compile
 

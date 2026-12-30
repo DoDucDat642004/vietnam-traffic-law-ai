@@ -200,8 +200,8 @@ def ensure_processed_output_version(out_path: str) -> None:
             meta = json.load(f)
         if all(meta.get(k) == v for k, v in _processed_versions().items()):
             return
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError, TypeError) as exc:
+        logger.debug("Could not read processed metadata %s: %s", meta_path, exc)
 
     logger.warning(
         "Processed output metadata is missing or stale; keeping %s in place for resume "
@@ -618,7 +618,7 @@ async def stage_enrich(chunks: list[dict], doc_name: str, pdf_path: str, out_pat
 
 async def process_document(pdf_path: str, doc_name: str, out_dir: str, doc_sem: asyncio.Semaphore):
     async with doc_sem:
-        logger.info(f"🚀 Processing: {doc_name}")
+        logger.info(f"Processing: {doc_name}")
         project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../"))
         interim_dir = os.path.join(project_root, "data/interim")
         chunks_dir = os.path.join(project_root, "data/chunks")
@@ -641,7 +641,7 @@ async def process_document(pdf_path: str, doc_name: str, out_dir: str, doc_sem: 
                 all_extracted = json.load(f)
             validator = CoverageValidator()
             report = validator.validate(all_extracted, full_raw_text, chunks)
-            logger.info(f"📊 Legal-Grade Coverage Report for {doc_name}:")
+            logger.info(f"Legal-Grade Coverage Report for {doc_name}:")
             logger.info(f"  - Status: {report['status']} (Overall Score: {report['overall_score']*100:.1f}%)")
             for level, data in report['levels'].items():
                 if data["expected_count"]:

@@ -92,8 +92,8 @@ def _ensure_qa_output_version(output_json_path: str) -> None:
             meta = json.load(f)
         if meta.get("qa_pipeline_version") == QA_PIPELINE_VERSION:
             return
-    except Exception:
-        pass
+    except (OSError, json.JSONDecodeError, TypeError) as exc:
+        logger.debug("Could not read QA metadata for %s: %s", output_json_path, exc)
 
     logger.warning(
         "QA output metadata is missing or stale; keeping %s in place for resume "

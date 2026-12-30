@@ -21,12 +21,17 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+genai: Any = None
+types: Any = None
 try:
-    from google import genai
-    from google.genai import types
+    from google import genai as _genai_mod
+    from google.genai import types as _types_mod
+
+    genai = _genai_mod
+    types = _types_mod
 except ImportError:  # pragma: no cover - allow offline tests without google-genai SDK
-    genai = None  # type: ignore[assignment]
-    types = None  # type: ignore[assignment]
+    genai = None
+    types = None
 from PIL import Image, UnidentifiedImageError
 
 from src.rag.legal_graph_rag import LegalGraphRAG

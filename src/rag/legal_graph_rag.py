@@ -159,7 +159,7 @@ class LegalGraphRAG:
             filters["_adaptive_difficulty"] = str(getattr(profile, "difficulty", "") or "")
             filters["_adaptive_difficulty_score"] = int(getattr(profile, "difficulty_score", 0) or 0)
             filters["_adaptive_facets"] = list(getattr(profile, "facets", None) or [])
-        except Exception:
+        except (AttributeError, TypeError, ValueError):
             return
 
     def _analysis_payload(self, plan: Any, profile: Any) -> Dict[str, Any]:
@@ -642,7 +642,7 @@ class LegalGraphRAG:
             candidate = (getattr(response, "candidates", None) or [None])[0]
             reason = getattr(candidate, "finish_reason", "")
             return str(getattr(reason, "name", reason) or "")
-        except Exception:
+        except (AttributeError, IndexError, KeyError, TypeError):
             return ""
 
     def _completion_marker(self) -> str:

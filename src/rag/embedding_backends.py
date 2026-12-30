@@ -1,3 +1,4 @@
+import importlib.util
 import logging
 import os
 import re
@@ -120,8 +121,8 @@ class SentenceTransformerEmbedder:
             # real maximum. Ignore those; they are not model position limits.
             if 0 < tokenizer_limit < 100_000:
                 hard_limits.append(tokenizer_limit)
-        except Exception:
-            pass
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.debug("Tokenizer/model sequence limit probe skipped: %s", exc)
 
         try:
             first_module = self.model[0]
@@ -133,12 +134,12 @@ class SentenceTransformerEmbedder:
             if tokenizer is not None:
                 try:
                     special_tokens = int(tokenizer.num_special_tokens_to_add(pair=False))
-                except Exception:
+                except (AttributeError, TypeError, ValueError):
                     special_tokens = 2
             if position_limit > special_tokens:
                 hard_limits.append(position_limit - special_tokens)
-        except Exception:
-            pass
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.debug("Tokenizer/model sequence limit probe skipped: %s", exc)
 
         safe_limit = min(hard_limits) if hard_limits else requested
         max_seq_length = max(8, min(requested, safe_limit))
@@ -275,15 +276,15 @@ class OpenVINOEmbedder:
             special_tokens = int(self.tokenizer.num_special_tokens_to_add(pair=False))
             if position_limit > special_tokens:
                 hard_limits.append(position_limit - special_tokens)
-        except Exception:
-            pass
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.debug("Tokenizer/model sequence limit probe skipped: %s", exc)
 
         try:
             tokenizer_limit = int(getattr(self.tokenizer, "model_max_length", 0) or 0)
             if 0 < tokenizer_limit < 100_000:
                 hard_limits.append(tokenizer_limit)
-        except Exception:
-            pass
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.debug("Tokenizer/model sequence limit probe skipped: %s", exc)
 
         safe_limit = min(hard_limits) if hard_limits else requested
         max_length = max(8, min(requested, safe_limit))
@@ -331,12 +332,9 @@ class OpenVINOEmbedder:
             return np.zeros((0, self.dimension), dtype="float32")
 
         batches = range(0, len(texts), batch_size)
-        if show_progress_bar:
-            try:
+        if show_progress_bar and importlib.util.find_spec("tqdm") is not None:
                 from tqdm.auto import tqdm
                 batches = tqdm(list(batches), desc="OpenVINO Inference")
-            except ImportError:
-                pass
 
         out = []
         for start in batches:
