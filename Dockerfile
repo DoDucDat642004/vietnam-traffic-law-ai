@@ -99,7 +99,11 @@ RUN useradd -m -u 1000 user \
     && chmod -R 777 /tmp/.cache /tmp/intel
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Keep Linux x86 builds on CPU wheels. Resolve other packages from PyPI.
+RUN if [ "$(uname -m)" = "x86_64" ]; then \
+        python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+            torch==2.15.0 torchvision==0.29.1; \
+    fi && python -m pip install --no-cache-dir -r requirements.txt && python -m pip check
 
 COPY --chown=user:user . .
 

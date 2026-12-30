@@ -204,7 +204,7 @@ class OpenVINOEmbedder:
             from transformers import AutoConfig, AutoTokenizer
         except ImportError as exc:
             raise RuntimeError(
-                "OpenVINO backend requires 'openvino' and 'optimum-intel[openvino]'."
+                "OpenVINO backend requires 'openvino' and 'optimum-intel'."
             ) from exc
 
         allow_model_download = _bool_env("RAG_ALLOW_MODEL_DOWNLOAD", False)

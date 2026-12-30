@@ -72,6 +72,14 @@ LegalGraphRAG
 
 ## Local Setup
 
+Use Python 3.11 in a fresh virtual environment. The OpenVINO backend now uses Optimum Intel 2.4 and Transformers 5. Keep existing model directories separate from any new exports. On Linux x86_64, install the CPU pair from the Dockerfile before the requirements if you want a CPU-only installation.
+
+After pulling the model files with Git LFS and installing dependencies, run the offline model check from the repository root. It loads both local OpenVINO models, verifies the 768-dimensional output and compares two short passages. It does not need Gemini or Qdrant.
+
+~~~bash
+python -m scripts.check_openvino_retrieval
+~~~
+
 ```bash
 git clone https://github.com/DoDucDat642004/vietnam-traffic-law-ai.git
 cd vietnam-traffic-law-ai

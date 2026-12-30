@@ -40,7 +40,7 @@ class OpenVINOReranker:
             from optimum.intel.openvino import OVModelForSequenceClassification
             from transformers import AutoConfig, AutoTokenizer
         except ImportError as exc:
-            raise RuntimeError("OpenVINO reranker requires optimum-intel[openvino] and transformers.") from exc
+            raise RuntimeError("OpenVINO reranker requires optimum-intel and transformers.") from exc
 
         allow_download = _bool_env("RAG_ALLOW_RERANKER_DOWNLOAD", False)
         export_model = _bool_env("RAG_OPENVINO_RERANKER_EXPORT", False)
