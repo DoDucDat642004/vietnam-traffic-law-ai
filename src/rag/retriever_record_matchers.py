@@ -163,6 +163,8 @@ class RetrieverRecordMatcherMixin:
             return []
         if scope:
             target_articles = self.VEHICLE_RULE_ARTICLES.get(scope, self.VEHICLE_SCOPED_ARTICLES)
+        elif "vat nuoi" in qa:
+            target_articles = {"11"}
         else:
             target_articles = set().union(*self.VEHICLE_RULE_ARTICLES.values())
 

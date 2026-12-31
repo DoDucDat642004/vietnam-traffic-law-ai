@@ -150,7 +150,7 @@ class LegalQueryPlanner(PlannerBehaviorMixin):
         """Applies heuristic rules to categorize the query and build a plan."""
         qa = ascii_lower(query)
         sign_codes = [normalize_sign_code(m.group(0)) for m in SIGN_CODE_RE.finditer(query)]
-        facets = self._detect_facets(qa, has_sign_code=bool(sign_codes))
+        facets = self._detect_facets(qa, has_sign_code=bool(sign_codes), raw_query=query)
         if ("sign" in facets or "table" in facets) and "source_image" not in facets:
             facets.append("source_image")
         intent = self._primary_intent(facets)
@@ -351,7 +351,7 @@ class LegalQueryPlanner(PlannerBehaviorMixin):
             )
         return out
 
-    def _detect_facets(self, qa: str, *, has_sign_code: bool) -> List[str]:
+    def _detect_facets(self, qa: str, *, has_sign_code: bool, raw_query: str = "") -> List[str]:
         facets: List[str] = []
         if not has_sign_code and self._looks_like_out_of_scope(qa):
             return ["out_of_scope"]
@@ -381,7 +381,7 @@ class LegalQueryPlanner(PlannerBehaviorMixin):
             ]
         ):
             facets.append("sign")
-        if self._looks_like_table_query(qa):
+        if self._looks_like_table_query(qa, raw_query=raw_query):
             facets.append("table")
         if self._looks_like_document_overview(qa):
             facets.append("document_overview")

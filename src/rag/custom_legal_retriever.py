@@ -247,8 +247,15 @@ class CustomLegalRetriever(RetrieverRecordMatcherMixin):
             top_k=max(top_k * 2, 16),
             filters={"modalities": ["table"]},
         ))
-        records = self.ranker._dedupe(records)
         qa = ascii_lower(query)
+        raw_lower = (query or "").lower()
+        explicit_table_request = (
+            "bảng" in raw_lower
+            or any(term in qa for term in ("phu luc", "bieu mau", "tra bang", "dong cot", "dong du lieu", "cot du lieu"))
+        )
+        if not explicit_table_request and not ("toc do" in qa and "cao toc" in qa):
+            records.extend(self.vector_store.search(query, top_k=max(top_k, 10)))
+        records = self.ranker._dedupe(records)
         if "toc do" in qa and "cao toc" in qa:
             precise_records = [
                 record for record in records
@@ -259,7 +266,7 @@ class CustomLegalRetriever(RetrieverRecordMatcherMixin):
             else:
                 return []
         for record in records:
-            record["rag_modality"] = record.get("rag_modality") or "table"
+            record["rag_modality"] = record.get("rag_modality") or "text"
             record["retrieval_reasons"] = sorted(set(record.get("retrieval_reasons", []) + ["table_route"]))
         return self.ranker._rerank(query, records, limit=top_k, plan=plan)
 

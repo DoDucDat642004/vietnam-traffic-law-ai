@@ -333,6 +333,7 @@ class LegalRanker:
         "known_ref_speed_penalty_car",
         "known_ref_speed_penalty_motorbike",
         "known_ref_speed_penalty_specialized",
+        "known_ref_vehicle_owner_penalty",
         "vehicle_article_prefix",
     })
 
@@ -394,6 +395,8 @@ class LegalRanker:
         graph_signals: List[Tuple[int, float]] = []
         for idx, record in enumerate(pool):
             reasons = record.get("retrieval_reasons") or []
+            # Keep retrieval_signals strictly for retrieval-engine scores (BM25/vector/table/sign);
+            # lexical_evidence_match uses rank_lexical and broad article prefixes must not invert BM25.
             base_score = float(record.get("base_retrieval_score") or 0.0)
             if base_score <= 0.0 and any(
                 reason in {
@@ -403,8 +406,6 @@ class LegalRanker:
                     "sign_catalog",
                     "traffic_sign_catalog",
                     "traffic_sign_support",
-                    "lexical_evidence_match",
-                    *self._BROAD_ARTICLE_PREFIX_REASONS,
                 }
                 for reason in reasons
             ):

@@ -603,6 +603,91 @@ class RootCauseRegressionsTest(unittest.TestCase):
         self.assertIn(("Nghị định 168/2024/NĐ-CP", "18", "1"), u04_targets)
         self.assertIn(("Nghị định 168/2024/NĐ-CP", "32", "10"), u04_targets)
 
+    def test_rrf_bm25_scale_preservation_table_diacritics_accident_and_livestock_scoping(self):
+        """RC9: RRF retrieval_signals must not invert BM25 scale; 'bằng' != 'bảng'; accident/A1 anchors and Art. 11 livestock stay scoped."""
+        from src.rag.legal_reference_anchors import known_reference_specs
+        from src.rag.query_classifiers import looks_like_table_query_norm
+
+        bm25_target = {
+            "source_chunk_id": "nd168_6_3_a",
+            "doc_name": "Nghị định 168/2024/NĐ-CP",
+            "legal_reference": {"document": "Nghị định 168/2024/NĐ-CP", "article": "6", "clause": "3", "point": "a"},
+            "source_body_exact": "a) Điều khiển xe chạy quá tốc độ quy định từ 05 km/h đến dưới 10 km/h;",
+            "base_retrieval_score": 0.55,
+            "retrieval_score": 0.55,
+            "retrieval_reasons": ["bm25"],
+        }
+        broad_speed_noise = {
+            "source_chunk_id": "nd168_6_7_a",
+            "doc_name": "Nghị định 168/2024/NĐ-CP",
+            "legal_reference": {"document": "Nghị định 168/2024/NĐ-CP", "article": "6", "clause": "7", "point": "a"},
+            "source_body_exact": "a) Điều khiển xe chạy quá tốc độ quy định trên 35 km/h;",
+            "base_retrieval_score": 0.0,
+            "retrieval_score": 11.63,
+            "retrieval_reasons": ["known_ref_speed_penalty_car", "lexical_evidence_match"],
+        }
+        broad_owner_noise = {
+            "source_chunk_id": "nd168_32_1",
+            "doc_name": "Nghị định 168/2024/NĐ-CP",
+            "legal_reference": {"document": "Nghị định 168/2024/NĐ-CP", "article": "32", "clause": "1"},
+            "source_body_exact": "1. Phạt chủ phương tiện không sang tên xe.",
+            "base_retrieval_score": 0.0,
+            "retrieval_score": 9.5,
+            "retrieval_reasons": ["known_ref_vehicle_owner_penalty"],
+        }
+        store = SimpleNamespace(records=[bm25_target, broad_speed_noise, broad_owner_noise])
+        lookup = LegalDocumentLookup(store)
+        ranker = LegalRanker(
+            store,
+            lookup,
+            behavior_search_specs=lambda _q: [],
+            focused_behavior_text=lambda q: q,
+            use_reranker=False,
+        )
+        ranked = ranker._rerank(
+            "Ô tô chạy quá tốc độ từ 05 km/h đến dưới 10 km/h bị phạt bao nhiêu?",
+            [broad_speed_noise, broad_owner_noise, bm25_target],
+            limit=3,
+        )
+        self.assertEqual(ranked[0]["source_chunk_id"], "nd168_6_3_a")
+
+        planner = LegalQueryPlanner()
+        self.assertFalse(looks_like_table_query_norm(ascii_lower("Nộp hồ sơ bằng hình thức nào?"), raw_query="Nộp hồ sơ bằng hình thức nào?"))
+        self.assertFalse(looks_like_table_query_norm(ascii_lower("Giấy phép làm bằng vật liệu PET"), raw_query="Giấy phép làm bằng vật liệu PET"))
+        self.assertFalse(looks_like_table_query_norm(ascii_lower("Quy định về kích thước thùng xe tải chở hàng"), raw_query="Quy định về kích thước thùng xe tải chở hàng"))
+        self.assertTrue(looks_like_table_query_norm(ascii_lower("Bảng mức phạt tốc độ xe ô tô"), raw_query="Bảng mức phạt tốc độ xe ô tô"))
+        self.assertNotEqual(planner.rule_plan("Nộp hồ sơ đổi giấy phép lái xe bằng hình thức nào?").intent.value, "table")
+
+        prohibited_acc_specs = known_reference_specs(ascii_lower("Hành vi nghiêm cấm bỏ trốn sau khi gây tai nạn giao thông"))
+        self.assertNotIn("80", {art for _doc, art, _r, _cl, _pt, _b in prohibited_acc_specs})
+        medical_acc_specs = known_reference_specs(ascii_lower("Cơ sở y tế có trách nhiệm xét nghiệm nồng độ cồn người bị tai nạn giao thông không?"))
+        self.assertNotIn("80", {art for _doc, art, _r, _cl, _pt, _b in medical_acc_specs})
+        a1_specs = known_reference_specs(ascii_lower("Giấy phép lái xe hạng A1 cho phép điều khiển loại phương tiện nào?"))
+        self.assertNotIn("59", {art for _doc, art, _r, _cl, _pt, _b in a1_specs})
+        self.assertIn(("Luật Trật tự ATGT 2024 (Tiếp)", "57", "1", "a"), {(doc, art, cl, pt) for doc, art, _r, cl, pt, _b in a1_specs})
+
+        art11_rec = {
+            "id": "nd168_11_2_b",
+            "source_chunk_id": "nd168_11_2_b",
+            "doc_name": "Nghị định 168/2024/NĐ-CP",
+            "legal_reference": {"document": "Nghị định 168/2024/NĐ-CP", "article": "11", "clause": "2", "point": "b"},
+            "rag_modality": "text",
+            "rag_text": "b) Dắt súc vật, dẫn dắt vật nuôi đi vào đường cao tốc trái quy định;",
+            "source_body_exact": "b) Dắt súc vật, dẫn dắt vật nuôi đi vào đường cao tốc trái quy định;",
+        }
+        livestock_store = HybridLegalVectorStore.__new__(HybridLegalVectorStore)
+        livestock_store.embedder = None
+        livestock_store.index = None
+        livestock_store.records = [art11_rec]
+        livestock_store.documents = [art11_rec["rag_text"]]
+        livestock_store.bm25 = BM25Okapi([tokenize(art11_rec["rag_text"])])
+        livestock_store._build_lookup_maps()
+        livestock_retriever = CustomLegalRetriever(livestock_store, _DummyGraphStore(), use_reranker=False)
+        art11_matches = livestock_retriever._behavior_text_matches(
+            "Dẫn dắt vật nuôi đi vào đường cao tốc bị phạt bao nhiêu?"
+        )
+        self.assertEqual([r["source_chunk_id"] for r in art11_matches], ["nd168_11_2_b"])
+
 
 if __name__ == "__main__":
     unittest.main()

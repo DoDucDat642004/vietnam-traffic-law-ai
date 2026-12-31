@@ -110,31 +110,38 @@ def looks_like_penalty_behavior(text: str) -> bool:
     return bool(re.search(r"\b(?:di|vuot|dung|do|re|quay|chay|uong)\b", qa))
 
 
-def looks_like_table_query_norm(qa: str) -> bool:
+def looks_like_table_query_norm(qa: str, *, raw_query: str = "") -> bool:
     table_terms = (
         "phu luc",
         "bieu mau",
         "v85",
         "he so",
-        "kich thuoc",
         "tong so gio",
         "tong thoi gian dao tao",
         "chuong trinh dao tao",
     )
     if any(term in qa for term in table_terms):
         return True
-    scrubbed = re.sub(
-        r"\bbang\s+(?:"
-        r"quang\s+cao|hieu|ten|dien\s+tu|chi\s+dan|so(?:\s+xe)?|"
-        r"lai|a[12]?|b[12e]?|c[1e]?|d[12e]?|e|gplx|giay\s+phep|"
-        r"o\s+to|xe|mo\s+to|gan\s+may|phuong\s+tien|"
-        r"tien|van\s+ban|den|coi|tay|mat|mieng"
-        r")\b|\btuoc\s+bang\b",
-        " ",
-        qa,
-    )
-    if re.search(r"\bbang\b", scrubbed):
+    if "kich thuoc" in qa and any(
+        term in qa for term in ("bien", "chu", "bang", "phu luc", "qcvn", "thong so", "quy chuan")
+    ):
         return True
+    raw_lower = (raw_query or "").lower()
+    # When Vietnamese diacritics are present, 'bằng' (by/using/license) is never 'bảng' (table).
+    if not ("bằng" in raw_lower and "bảng" not in raw_lower):
+        scrubbed = re.sub(
+            r"\bbang\s+(?:"
+            r"quang\s+cao|hieu|ten|dien\s+tu|chi\s+dan|so(?:\s+xe)?|"
+            r"lai|a[12]?|b[12e]?|c[1e]?|d[12e]?|e|gplx|giay\s+phep|"
+            r"o\s+to|xe|mo\s+to|gan\s+may|phuong\s+tien|"
+            r"tien|van\s+ban|den|coi|tay|mat|mieng|"
+            r"hinh\s+thuc|vat\s+lieu|phuong\s+phap|cach|tieng"
+            r")\b|\btuoc\s+bang\b",
+            " ",
+            qa,
+        )
+        if re.search(r"\bbang\b", scrubbed):
+            return True
     if "toc do toi da" in qa and any(
         term in qa for term in ("cao toc", "ngoai khu dong dan cu", "trong khu dong dan cu", "bang")
     ):

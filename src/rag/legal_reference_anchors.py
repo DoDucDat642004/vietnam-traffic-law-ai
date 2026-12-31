@@ -42,7 +42,7 @@ class ReferenceRule:
 
 REFERENCE_RULES: Tuple[ReferenceRule, ...] = (
     ReferenceRule(
-        any_groups=(("chua du tuoi", "khong du tuoi", "duoi 18", "17 tuoi", "nguoi 17", "phan khoi lon", "gplx hang a", "giay phep lai xe hang a"),),
+        any_groups=(("chua du tuoi", "khong du tuoi", "duoi 18", "17 tuoi", "nguoi 17", "phan khoi lon"),),
         anchors=(
             _anchor(_LTT_CONT, "57", "known_ref_license_class", boost=16.0),
             _anchor(_LTT_CONT, "59", "known_ref_driver_age", clause="1", point="b", boost=34.0),
@@ -485,6 +485,8 @@ def _collect_scoped_document_anchors(qa: str, specs: List[ReferenceAnchor]) -> N
 def _collect_accident_rules(qa: str, specs: List[ReferenceAnchor]) -> None:
     if not any(term in qa for term in ("gay tai nan", "tai nan giao thong", "tai nan cho nguoi khac", "hien truong tai nan")):
         return
+    if any(term in qa for term in ("nghiem cam", "hanh vi bi cam", "co so y te", "benh vien", "xet nghiem", "kham benh")):
+        return
     asks_responsibility = any(
         term in qa for term in ("trach nhiem", "hien truong", "nghia vu", "co mat", "thay tai nan", "dau tien")
     )
@@ -550,10 +552,65 @@ def _collect_continuous_driving_rules(qa: str, specs: List[ReferenceAnchor]) -> 
         specs.append(_anchor(_ND168, "21", "known_ref_continuous_driving_driver_clause", clause="5", boost=32.0))
 
 
+_LICENSE_CLASS_TO_POINT: Tuple[Tuple[str, str], ...] = (
+    ("a1", "a"),
+    ("a", "b"),
+    ("b1", "c"),
+    ("b", "d"),
+    ("c1", "đ"),
+    ("c", "e"),
+    ("d1", "g"),
+    ("d2", "h"),
+    ("d", "i"),
+    ("be", "k"),
+    ("c1e", "l"),
+    ("ce", "m"),
+    ("d1e", "n"),
+    ("d2e", "o"),
+    ("de", "p"),
+)
+_LICENSE_CLASS_POINT_MAP = dict(_LICENSE_CLASS_TO_POINT)
+_LICENSE_CLASS_RE = re.compile(r"\bhang\s+(a1|b1|c1e|c1|d1e|d2e|d1|d2|be|ce|de|a|b|c|d)\b")
+
+
+def _collect_license_class_definition_rules(qa: str, specs: List[ReferenceAnchor]) -> None:
+    """Resolve statutory Art. 57 Clause 1 definitions when higher classes cross-reference lower ones."""
+    if not any(term in qa for term in ("giay phep lai xe", "gplx", "bang lai")):
+        return
+    if not any(
+        term in qa
+        for term in ("cho phep dieu khien", "duoc dieu khien", "duoc lai", "cap cho", "loai xe nao", "loai phuong tien nao")
+    ):
+        return
+    if any(
+        term in qa
+        for term in (
+            "sat hach",
+            "dao tao",
+            "nang hang",
+            "thoi han",
+            "truoc 2025",
+            "cap truoc",
+            "doi sang",
+            "do tuoi",
+            "bao nhieu tuoi",
+            "chuyen tiep",
+            "phat",
+            "xu phat",
+        )
+    ):
+        return
+    for match in _LICENSE_CLASS_RE.finditer(qa):
+        point = _LICENSE_CLASS_POINT_MAP.get(match.group(1))
+        if point:
+            specs.append(_anchor(_LTT_CONT, "57", f"known_ref_license_class_def_{match.group(1)}", clause="1", point=point, boost=34.0))
+
+
 def known_reference_specs(qa: str) -> List[ReferenceAnchor]:
     """Return deterministic legal reference anchors matching normalized query text."""
     specs: List[ReferenceAnchor] = []
     _collect_rules(qa, REFERENCE_RULES, specs)
+    _collect_license_class_definition_rules(qa, specs)
     _collect_age_and_owner_rules(qa, specs)
     _collect_continuous_driving_rules(qa, specs)
     _collect_accident_rules(qa, specs)
