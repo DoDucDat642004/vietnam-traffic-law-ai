@@ -688,6 +688,87 @@ class RootCauseRegressionsTest(unittest.TestCase):
         )
         self.assertEqual([r["source_chunk_id"] for r in art11_matches], ["nd168_11_2_b"])
 
+    def test_qdrant_vector_store_canonical_clone_fusion_steep_rrf_and_medical_exclusion(self):
+        """RC10: QdrantLegalVectorStore must fuse multi-clone chunks by (source_chunk_id, modality), balance steep RRF against uncalibrated cosines, and exclude medical testing from accident rescue boosts."""
+        import numpy as np
+        from src.rag.qdrant_vector_store import QdrantLegalVectorStore
+
+        qstore = QdrantLegalVectorStore.__new__(QdrantLegalVectorStore)
+        qstore.config = SimpleNamespace(qdrant_collection="test_legal")
+        qstore.embedder = SimpleNamespace(
+            encode=lambda texts, **_kw: np.ones((len(texts), 4), dtype="float32")
+        )
+        clone_vec = {
+            "id": "clone_vec_a",
+            "source_chunk_id": "tt35_16_1_b",
+            "doc_name": "Thông tư 35/2024/TT-BGTVT",
+            "legal_reference": {"document": "Thông tư 35/2024/TT-BGTVT", "article": "16", "clause": "1", "point": "b"},
+            "rag_modality": "text",
+            "rag_text": "Lưu trữ 03 năm hồ sơ kiểm tra hoàn thành khóa học tại cơ sở đào tạo",
+            "source_body_exact": "b) 03 năm đối với: hồ sơ kiểm tra hoàn thành khóa học;",
+            "figures": [{"code": "F.1"}],
+        }
+        clone_bm25 = dict(clone_vec, id="clone_bm25_b", figures=[], tables=[{"id": "T.1"}])
+        exact_bm25_only = {
+            "id": "nd168_6_3_a",
+            "source_chunk_id": "nd168_6_3_a",
+            "doc_name": "Nghị định 168/2024/NĐ-CP",
+            "legal_reference": {"document": "Nghị định 168/2024/NĐ-CP", "article": "6", "clause": "3", "point": "a"},
+            "rag_modality": "text",
+            "rag_text": "Chạy quá tốc độ quy định từ 05 km/h đến dưới 10 km/h",
+            "source_body_exact": "a) Điều khiển xe chạy quá tốc độ quy định từ 05 km/h đến dưới 10 km/h;",
+        }
+        mediocre_noise = [
+            {
+                "id": f"noise_{idx}",
+                "source_chunk_id": f"noise_{idx}",
+                "doc_name": "Thông tư 35/2024/TT-BGTVT",
+                "legal_reference": {"document": "Thông tư 35/2024/TT-BGTVT", "article": "7", "clause": str(idx)},
+                "rag_modality": "text",
+                "rag_text": f"Quy định chung cơ sở đào tạo mục {idx}",
+                "source_body_exact": f"Quy định chung cơ sở đào tạo mục {idx}",
+            }
+            for idx in range(25)
+        ]
+        qstore.records = [clone_vec, clone_bm25, exact_bm25_only, *mediocre_noise]
+        qstore.documents = [r["rag_text"] for r in qstore.records]
+        qstore._build_bm25()
+        qstore._build_lookup_maps()
+
+        fake_hits = [
+            SimpleNamespace(score=0.78 - i * 0.005, payload={"record": rec})
+            for i, rec in enumerate([*mediocre_noise[:18], clone_vec])
+        ]
+        qstore.client = SimpleNamespace(search=lambda **_kw: fake_hits)
+
+        self.assertEqual(len(qstore.by_ref_prefix("Nghị định 168/2024/NĐ-CP", "6", clause="3")), 1)
+        fused = qstore.search("Chạy quá tốc độ quy định từ 05 km/h đến dưới 10 km/h hồ sơ kiểm tra hoàn thành khóa học", top_k=6)
+        fused_by_id = {r["source_chunk_id"]: r for r in fused}
+        self.assertIn("nd168_6_3_a", fused_by_id)
+        self.assertIn("tt35_16_1_b", fused_by_id)
+        self.assertEqual(sorted(fused_by_id["tt35_16_1_b"]["retrieval_reasons"]), ["bm25", "qdrant_vector"])
+        self.assertTrue(fused_by_id["tt35_16_1_b"].get("figures") and fused_by_id["tt35_16_1_b"].get("tables"))
+
+        acc_rec = {
+            "id": "ltt_80_1",
+            "source_chunk_id": "ltt_80_1",
+            "doc_name": "Luật Trật tự ATGT 2024 (Tiếp)",
+            "legal_reference": {"document": "Luật Trật tự ATGT 2024 (Tiếp)", "article": "80", "clause": "1"},
+            "rag_modality": "text",
+            "rag_text": "Tai nạn giao thông đưa người đi cấp cứu rời hiện trường trình báo",
+            "source_body_exact": "Tai nạn giao thông đưa người đi cấp cứu rời hiện trường trình báo",
+        }
+        tstore = HybridLegalVectorStore.__new__(HybridLegalVectorStore)
+        tstore.embedder = None
+        tstore.index = None
+        tstore.records = [acc_rec]
+        tstore.documents = [acc_rec["rag_text"]]
+        tstore.bm25 = BM25Okapi([tokenize(acc_rec["rag_text"])])
+        tstore._build_lookup_maps()
+        tret = CustomLegalRetriever(tstore, _DummyGraphStore(), use_reranker=False)
+        med_anchors = tret._topic_anchor_matches("Cơ sở y tế khi tiếp nhận cấp cứu tai nạn giao thông bắt buộc phải làm xét nghiệm gì?")
+        self.assertNotIn("topic_accident_rescue_exception", {r for m in med_anchors for r in (m.get("retrieval_reasons") or [])})
+
 
 if __name__ == "__main__":
     unittest.main()

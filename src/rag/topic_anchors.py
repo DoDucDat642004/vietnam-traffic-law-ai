@@ -93,6 +93,7 @@ class _TextRule:
     boost: float = 24.0
     limit: int = 16
     modalities: Optional[Tuple[str, ...]] = None
+    exclude: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -262,7 +263,7 @@ _EARLY_TEXT_RULES: Tuple[_TextRule, ...] = (
     _TextRule(("lai lien tuc",), (_LTT_CONT,), (("thoi gian lai xe",), ("khong qua 04 gio", "khong qua 4 gio", "lai xe lien tuc")), "topic_driving_time_limit", boost=28.0),
     _TextRule(("giam sat hanh trinh",), (_LTT_CONT, _LDB), (("thiet bi giam sat hanh trinh",), ("thiet bi ghi nhan hinh anh", "du lieu")), "topic_trip_monitoring_data", boost=24.0),
     _TextRule(("dua don hoc sinh",), (_LDB, _LTT_CONT, _ND168, _ND336), (("hoc sinh", "tre em mam non"), ("nguoi quan ly", "dua don", "don tra")), "topic_student_transport", boost=25.0),
-    _TextRule(("tai nan", "cap cuu"), (_LTT_CONT,), (("tai nan giao thong",), ("cap cuu", "hien truong", "trinh bao")), "topic_accident_rescue_exception", boost=28.0),
+    _TextRule(("tai nan", "cap cuu"), (_LTT_CONT,), (("tai nan giao thong",), ("cap cuu", "hien truong", "trinh bao")), "topic_accident_rescue_exception", boost=28.0, exclude=("co so y te", "benh vien", "xet nghiem", "kham benh")),
     _TextRule(("thu tu", "bao hieu"), (_LTT, _QCVN41), (("thu tu uu tien", "chấp hành báo hiệu đường bộ", "chap hanh bao hieu duong bo"), ("bien bao", "vach ke", "tam thoi", "co dinh")), "topic_signal_priority_order", boost=26.0),
 )
 
@@ -405,7 +406,7 @@ def _apply_ref_rules(lookup: TopicAnchorLookup, qa: str, rules: Tuple[_RefRule, 
 
 def _apply_text_rules(lookup: TopicAnchorLookup, qa: str, rules: Tuple[_TextRule, ...], out: List[Dict[str, Any]]) -> None:
     for rule in rules:
-        if all(needle in qa for needle in rule.needles):
+        if all(needle in qa for needle in rule.needles) and not any(term in qa for term in rule.exclude):
             out.extend(lookup._records_by_text_terms(
                 list(rule.documents),
                 [list(group) for group in rule.term_groups],

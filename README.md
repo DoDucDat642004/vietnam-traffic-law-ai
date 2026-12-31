@@ -227,19 +227,21 @@ The Qdrant store validates the collection vector size and embedding metadata on 
 
 ## Benchmarks
 
-Evaluated on **605 real Vietnamese traffic-law queries** (local retrieval-only mode, `top_k=8`, commit `1c09442`) with **100.00% overall pass** and **83/83** passing unit tests. See the full breakdown and reproduction commands in **[docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)**.
+Evaluated across **all 683 real Vietnamese traffic-law queries** (`5` datasets, `top_k=8`, `expand_depth=1`) in both **Local (`BM25 + Graph`)** and **Production (`Qdrant + OpenVINO 768-dim vietnamese-bi-encoder + Graph`)** modes with **100.00% retrieval & adaptive completion pass (683/683)**, zero-LLM extractive answer scoring (`LegalAnswerRenderer`), and **84/84** passing unit tests (`0` anti-slop violations). Full breakdown, `expand_depth=0 vs 1` ablation, OpenVINO CPU throughput, and reproduction commands: **[docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)**.
 
-| Suite | Cases | Overall Pass | Recall@1 | Recall@3 | Recall@8 | MRR | Ref Hit |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Core Ground Truth** (`rag_ground_truth.jsonl`) | 556 | **100.00%** | **85.61%** | **94.60%** | **96.76%** | **0.9024** | **94.78%** |
-| **Real-World Edge Cases** (`real_world_edge_cases.jsonl`) | 29 | **100.00%** | **79.31%** | **100.00%** | **100.00%** | **0.8908** | **96.55%** |
-| **Real-World FAQ Boost** (`real_world_faq_boost.jsonl`) | 20 | **100.00%** | **85.00%** | **100.00%** | **100.00%** | **0.9083** | **95.00%** |
+| Suite | Cases | Local Pass (`BM25+Graph`) | Prod Pass (`Qdrant+OV 768d`) | Local R@1 | **Prod R@1** | Local MRR | **Prod MRR** | Extractive Answer Pass (`Qdrant+OV`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Core Ground Truth** (`rag_ground_truth.jsonl`) | 556 | **100.00%** | **100.00%** | 85.61% | **86.15%** | 0.9024 | **0.9046** | **72.50%** (`40` stratified; `95.0%` claim support) |
+| **6 JSON Statute Boosts** (`*_boost.json`) | 36 | **100.00%** | **100.00%** | **83.33%** | **83.33%** | **0.8889** | **0.8889** | **80.56%** (`94.8%` num, `98.6%` claim) |
+| **Real-World Edge Cases** (`real_world_edge_cases.jsonl`) | 29 | **100.00%** | **100.00%** | **79.31%** | **79.31%** | **0.8908** | **0.8908** | **89.66%** (`100%` num, `100%` claim) |
+| **Real-World FAQ Boost** (`real_world_faq_boost.jsonl`) | 20 | **100.00%** | **100.00%** | 85.00% | **90.00%** | 0.9083 | **0.9375** | **90.00%** (`95.0%` cit, `100%` claim) |
+| **Deep Probe Multi-Slot** (`deep_probe_questions_20260521.jsonl`) | 42 | **100.00%** | **100.00%** | **100% doc/sign** | **100% doc/sign** | — | — | **100.00%** completion (`13/13` signs) |
 
-![Core RAG Benchmark Before vs. After](docs/assets/benchmark_before_after.png)
+![Full 683-Query Retrieval & Extractive Answer Benchmark](docs/assets/benchmark_full_suites_comparison.png)
 
 ## Validation
 
-Run the automated 83-test regression suite (covering `LegalContextAssembler`, RRF reranking, Vietnamese table/anchor scoping, extractive decimal VND fine calculation, UTF-8 JSON caches, and FastAPI upload/CORS guards):
+Run the automated 84-test regression suite (covering `QdrantLegalVectorStore` multi-clone hybrid RRF fusion, `LegalContextAssembler`, RRF reranking, Vietnamese table/anchor scoping, extractive decimal VND fine calculation, UTF-8 JSON caches, and FastAPI upload/CORS guards):
 
 ```bash
 pytest tests -q

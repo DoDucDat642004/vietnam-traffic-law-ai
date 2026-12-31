@@ -359,6 +359,7 @@ class LegalRanker:
             if r in {
                 "bm25",
                 "vector",
+                "qdrant_vector",
                 "table_match",
                 "table_route",
                 "sign_catalog",
@@ -402,6 +403,7 @@ class LegalRanker:
                 reason in {
                     "bm25",
                     "vector",
+                    "qdrant_vector",
                     "table_match",
                     "sign_catalog",
                     "traffic_sign_catalog",

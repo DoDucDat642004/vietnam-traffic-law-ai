@@ -335,11 +335,29 @@ def extract_answer_numbers(text: str) -> set[str]:
     return values
 
 
-def number_accuracy(answer: str, expected_numbers: list[dict[str, Any]], gold_answer: str = "") -> float:
+def _normalize_expected_number(raw: Any) -> str:
+    text = str(raw).strip()
+    if not text:
+        return ""
+    if re.fullmatch(r"\d+", text):
+        return str(int(text))
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
+        return str(int(text.replace(".", "")))
+    return text.replace(",", ".")
+
+
+def number_accuracy(answer: str, expected_numbers: list[Any], gold_answer: str = "") -> float:
     if not expected_numbers:
         return 1.0
     actual = extract_answer_numbers(answer)
-    expected = {str(item.get("value")) for item in expected_numbers if item.get("value") is not None}
+    expected: set[str] = set()
+    for item in expected_numbers:
+        raw_val = item.get("value") if isinstance(item, dict) else item
+        if raw_val is None:
+            continue
+        norm_val = _normalize_expected_number(raw_val)
+        if norm_val:
+            expected.add(norm_val)
     if gold_answer:
         gold_expected = expected & extract_answer_numbers(gold_answer)
         if gold_expected:
@@ -418,17 +436,21 @@ def citation_accuracy(answer: str, required_citations: list[str], expected_refs:
     return hits / total if total else 1.0
 
 
-def claim_support_accuracy(answer: str, claims: list[dict[str, Any]]) -> float:
+def claim_support_accuracy(answer: str, claims: list[Any]) -> float:
     if not claims:
         return 1.0
     hits = 0
     total = 0
     for claim in claims:
-        text = claim.get("claim") or ""
+        if isinstance(claim, str):
+            text = claim
+            support_quote = ""
+        else:
+            text = claim.get("claim") or ""
+            support_quote = claim.get("support_quote") or ""
         if not text:
             continue
         total += 1
-        support_quote = claim.get("support_quote") or ""
         if contains_fuzzy(answer, text, min_ratio=0.55) or (
             support_quote and contains_fuzzy(answer, support_quote, min_ratio=0.45)
         ):

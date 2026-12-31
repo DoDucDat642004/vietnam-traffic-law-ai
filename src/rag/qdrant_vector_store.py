@@ -7,7 +7,7 @@ from typing import Any
 
 from rank_bm25 import BM25Okapi
 
-from src.rag.legal_utils import normalized_legal_reference, tokenize
+from src.rag.legal_utils import merge_record_assets, normalized_legal_reference, tokenize
 from src.rag.rag_store_config import DEFAULT_EMBEDDING_MODEL, RAGStoreConfig
 from src.rag.record_expander import load_expanded_records
 from src.rag.embedding_backends import make_embedder
@@ -89,6 +89,11 @@ class QdrantLegalVectorStore:
             from qdrant_client import QdrantClient
         except Exception as exc:
             raise RuntimeError("Qdrant backend requires qdrant-client. Install requirements first.") from exc
+        qdrant_path = os.getenv("QDRANT_PATH", "").strip()
+        if qdrant_path:
+            return QdrantClient(":memory:") if qdrant_path == ":memory:" else QdrantClient(path=qdrant_path)
+        if self.config.qdrant_url.strip() in {":memory:", "memory"}:
+            return QdrantClient(":memory:")
         return QdrantClient(
             url=self.config.qdrant_url,
             api_key=self.config.qdrant_api_key or None,
@@ -184,35 +189,52 @@ class QdrantLegalVectorStore:
 
         from qdrant_client import models
 
-        embedding_batch_size = int(os.getenv("RAG_EMBEDDING_BATCH_SIZE", "16"))
-        upsert_batch_size = int(os.getenv("QDRANT_UPSERT_BATCH_SIZE", "32"))
-        batch_size = max(1, min(embedding_batch_size, upsert_batch_size))
+        embedding_batch_size = max(1, int(os.getenv("RAG_EMBEDDING_BATCH_SIZE", "16")))
+        upsert_batch_size = max(1, int(os.getenv("QDRANT_UPSERT_BATCH_SIZE", "64")))
         existing_ids = self._existing_point_ids() if not recreate else set()
         if existing_ids:
             logger.info("Skipping %s records already present in Qdrant.", len(existing_ids))
-        for start in range(0, len(self.records), batch_size):
-            batch_records = [
-                record
-                for record in self.records[start : start + batch_size]
-                if _point_id(record) not in existing_ids
-            ]
-            if not batch_records:
+
+        pending: list[tuple[str, dict[str, Any], str]] = []
+        seen_point_ids = set(existing_ids)
+        unique_rep: dict[str, dict[str, Any]] = {}
+        for record in self.records:
+            pid = _point_id(record)
+            if pid in seen_point_ids:
                 continue
-            batch_texts = [_embedding_text(record) for record in batch_records]
-            vectors = self._encode_batch(batch_texts, batch_records=batch_records, batch_size=batch_size)
+            seen_point_ids.add(pid)
+            emb_text = _embedding_text(record)
+            pending.append((pid, record, emb_text))
+            unique_rep.setdefault(emb_text, record)
+
+        # Encode each unique text once in length-sorted batches to avoid padding short clauses to max_length.
+        ordered_texts = sorted(unique_rep, key=len)
+        vector_by_text: dict[str, list[float]] = {}
+        for start in range(0, len(ordered_texts), embedding_batch_size):
+            batch_texts = ordered_texts[start : start + embedding_batch_size]
+            batch_reps = [unique_rep[text] for text in batch_texts]
+            vectors = self._encode_batch(batch_texts, batch_records=batch_reps, batch_size=embedding_batch_size)
+            for text, vector in zip(batch_texts, vectors):
+                vector_by_text[text] = vector.tolist()
+            encoded = min(start + embedding_batch_size, len(ordered_texts))
+            if encoded == len(ordered_texts) or encoded % max(embedding_batch_size * 20, 256) == 0:
+                logger.info("Qdrant embedding progress: %s/%s unique texts", encoded, len(ordered_texts))
+
+        for start in range(0, len(pending), upsert_batch_size):
+            chunk = pending[start : start + upsert_batch_size]
             points = []
-            for record, vector in zip(batch_records, vectors):
+            for pid, record, emb_text in chunk:
                 payload = {
                     "record": _clean_payload(record),
                     "text": _clean_payload(record.get("rag_text", "")),
                     **self._index_metadata(),
                     **_clean_payload(record.get("rag_metadata") or {}),
                 }
-                points.append(models.PointStruct(id=_point_id(record), vector=vector.tolist(), payload=payload))
+                points.append(models.PointStruct(id=pid, vector=vector_by_text[emb_text], payload=payload))
             self.client.upsert(collection_name=self.config.qdrant_collection, points=points, wait=True)
-            indexed = min(start + batch_size, len(self.records))
-            if indexed == len(self.records) or indexed % max(batch_size * 20, 200) == 0:
-                logger.info("Qdrant indexing progress: %s/%s", indexed, len(self.records))
+            indexed = min(start + upsert_batch_size, len(pending))
+            if indexed == len(pending) or indexed % max(upsert_batch_size * 20, 512) == 0:
+                logger.info("Qdrant upsert progress: %s/%s", indexed, len(pending))
         self._build_lookup_maps()
         self._build_bm25()
 
@@ -353,31 +375,74 @@ class QdrantLegalVectorStore:
                 query_filter=query_filter,
             )
             hits = response.points
-        by_key: dict[str, dict[str, Any]] = {}
-        for rank, hit in enumerate(hits, start=1):
+        by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        deduped_vec_hits: list[tuple[tuple[str, str], dict[str, Any], float]] = []
+        seen_vec_keys: set[tuple[str, str]] = set()
+        for hit in hits:
             payload = hit.payload or {}
             record = dict(payload.get("record") or {})
             if not record:
                 continue
-            record["retrieval_score"] = float(getattr(hit, "score", 0.0) or 0.0) + 1.0 / (60.0 + rank)
-            record["retrieval_reasons"] = sorted(set(record.get("retrieval_reasons", []) + ["qdrant_vector"]))
-            by_key[_point_id(record)] = record
+            dedupe_key = (
+                str(record.get("source_chunk_id") or record.get("id") or _point_id(record)),
+                str(record.get("rag_modality") or "text"),
+            )
+            if dedupe_key in seen_vec_keys:
+                continue
+            seen_vec_keys.add(dedupe_key)
+            raw_cos = max(0.0, float(getattr(hit, "score", 0.0) or 0.0))
+            deduped_vec_hits.append((dedupe_key, record, raw_cos))
+
+        if deduped_vec_hits:
+            max_cos = max(cos for _, _, cos in deduped_vec_hits)
+            min_cos = min(cos for _, _, cos in deduped_vec_hits)
+            cos_span = max_cos - min_cos
+            for vec_rank, (dedupe_key, record, raw_cos) in enumerate(deduped_vec_hits, start=1):
+                norm_vec = ((raw_cos - min_cos) / cos_span) if cos_span > 1e-9 else (1.0 if raw_cos > 0.0 else 0.0)
+                # Symmetric RRF + calibrated tie-breaker so uncalibrated bi-encoder baselines never starve top BM25 hits.
+                vec_score = 10.0 / (8.0 + vec_rank) + 0.15 * norm_vec
+                record["base_retrieval_score"] = vec_score
+                record["retrieval_score"] = vec_score
+                record["retrieval_reasons"] = sorted(set(record.get("retrieval_reasons", []) + ["qdrant_vector"]))
+                by_key[dedupe_key] = record
 
         if os.getenv("RAG_QDRANT_ENABLE_LEXICAL", "true").lower() in {"1", "true", "yes", "on"}:
-            for rank, record in enumerate(self._bm25_search(query, top_k=max(top_k * 4, top_k), filters=filters), start=1):
-                key = _point_id(record)
-                lexical_score = float(record.get("retrieval_score") or 0.0) + 1.0 / (60.0 + rank)
+            for rank, record in enumerate(self._bm25_search(query, top_k=max(top_k * 4, 60), filters=filters), start=1):
+                key = (
+                    str(record.get("source_chunk_id") or record.get("id") or _point_id(record)),
+                    str(record.get("rag_modality") or "text"),
+                )
+                norm_bm25 = float(record.get("retrieval_score") or 0.0)
+                lexical_score = 10.0 / (8.0 + rank) + 0.15 * norm_bm25
                 existing = by_key.get(key)
                 if existing:
-                    existing["retrieval_score"] = float(existing.get("retrieval_score") or 0.0) + lexical_score
+                    merge_record_assets(existing, record)
+                    combined = float(existing.get("retrieval_score") or 0.0) + lexical_score
+                    existing["base_retrieval_score"] = combined
+                    existing["retrieval_score"] = combined
                     existing["retrieval_reasons"] = sorted(set(existing.get("retrieval_reasons", []) + ["bm25"]))
                 else:
                     item = dict(record)
+                    item["base_retrieval_score"] = lexical_score
                     item["retrieval_score"] = lexical_score
                     item["retrieval_reasons"] = sorted(set(item.get("retrieval_reasons", []) + ["bm25"]))
                     by_key[key] = item
 
-        return sorted(by_key.values(), key=lambda r: float(r.get("retrieval_score") or 0), reverse=True)[:top_k]
+        ranked_items = sorted(by_key.values(), key=lambda r: float(r.get("retrieval_score") or 0), reverse=True)
+        capped: list[dict[str, Any]] = []
+        chunk_counts: dict[Any, int] = {}
+        seen_mod: set[tuple[Any, str]] = set()
+        for rec in ranked_items:
+            cid = rec.get("source_chunk_id") or rec.get("id") or id(rec)
+            mod = str(rec.get("rag_modality") or "text")
+            if (cid, mod) in seen_mod or chunk_counts.get(cid, 0) >= 2:
+                continue
+            seen_mod.add((cid, mod))
+            chunk_counts[cid] = chunk_counts.get(cid, 0) + 1
+            capped.append(rec)
+            if len(capped) >= top_k:
+                break
+        return capped
 
     def _build_bm25(self) -> None:
         self.bm25 = BM25Okapi([tokenize(doc) for doc in self.documents]) if self.documents else None
@@ -391,14 +456,23 @@ class QdrantLegalVectorStore:
         max_score = float(max(scores)) if len(scores) else 0.0
         if max_score <= 0:
             return []
-        ranked = np.argsort(scores)[::-1][: max(top_k * 3, top_k)]
+        ranked = np.argsort(scores)[::-1]
         out: list[dict[str, Any]] = []
-        for idx in ranked:
-            record = self.records[int(idx)]
+        seen_keys: set[tuple[Any, str]] = set()
+        for raw_idx in ranked:
+            idx = int(raw_idx)
+            raw_score = float(scores[idx])
+            if raw_score <= 0.0:
+                break
+            record = self.records[idx]
             if filters and not self._matches_filters(record, filters):
                 continue
+            dedupe_key = (record.get("source_chunk_id") or record.get("id") or idx, str(record.get("rag_modality") or "text"))
+            if dedupe_key in seen_keys:
+                continue
+            seen_keys.add(dedupe_key)
             item = dict(record)
-            item["retrieval_score"] = 0.35 * (float(scores[idx]) / (max_score + 1e-9))
+            item["retrieval_score"] = raw_score / (max_score + 1e-9)
             item["retrieval_reasons"] = sorted(set(item.get("retrieval_reasons", []) + ["bm25"]))
             out.append(item)
             if len(out) >= top_k:
@@ -460,6 +534,32 @@ class QdrantLegalVectorStore:
         records: list[dict[str, Any]] = []
         for key in keys:
             records.extend(dict(record) for record in self.record_by_ref.get(key, []))
+        return records
+
+    def by_ref_prefix(
+        self,
+        document: str,
+        article: str = "",
+        clause: str = "",
+        point: str = "",
+    ) -> list[dict[str, Any]]:
+        records: list[dict[str, Any]] = []
+        seen: set[Any] = set()
+        for (doc, art, cl, pt), values in self.record_by_ref.items():
+            if document and doc != document:
+                continue
+            if article and art != str(article):
+                continue
+            if clause and cl != str(clause):
+                continue
+            if point and pt.lower() != str(point).lower():
+                continue
+            for record in values:
+                rid = record.get("source_chunk_id") or record.get("id") or id(record)
+                if rid in seen:
+                    continue
+                seen.add(rid)
+                records.append(dict(record))
         return records
 
     def _ensure_collection(self, *, recreate: bool) -> None:
