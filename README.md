@@ -225,9 +225,21 @@ The Qdrant store validates the collection vector size and embedding metadata on 
 - `POST /chat/image`
 - `POST /chat/verify`
 
+## Benchmarks
+
+Evaluated on **605 real Vietnamese traffic-law queries** (local retrieval-only mode, `top_k=8`, commit `1c09442`) with **100.00% overall pass** and **83/83** passing unit tests. See the full breakdown and reproduction commands in **[docs/BENCHMARK_REPORT.md](docs/BENCHMARK_REPORT.md)**.
+
+| Suite | Cases | Overall Pass | Recall@1 | Recall@3 | Recall@8 | MRR | Ref Hit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Core Ground Truth** (`rag_ground_truth.jsonl`) | 556 | **100.00%** | **85.61%** | **94.60%** | **96.76%** | **0.9024** | **94.78%** |
+| **Real-World Edge Cases** (`real_world_edge_cases.jsonl`) | 29 | **100.00%** | **79.31%** | **100.00%** | **100.00%** | **0.8908** | **96.55%** |
+| **Real-World FAQ Boost** (`real_world_faq_boost.jsonl`) | 20 | **100.00%** | **85.00%** | **100.00%** | **100.00%** | **0.9083** | **95.00%** |
+
+![Core RAG Benchmark Before vs. After](docs/assets/benchmark_before_after.png)
+
 ## Validation
 
-Run the automated 82-test regression suite (covering `LegalContextAssembler`, RRF reranking, extractive decimal VND fine calculation, UTF-8 JSON caches, and FastAPI upload/CORS guards):
+Run the automated 83-test regression suite (covering `LegalContextAssembler`, RRF reranking, Vietnamese table/anchor scoping, extractive decimal VND fine calculation, UTF-8 JSON caches, and FastAPI upload/CORS guards):
 
 ```bash
 pytest tests -q
